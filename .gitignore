@@ -1,0 +1,8 @@
+configs/
+logs/
+screenshots/
+__pycache__/
+*.py[cod]
+.venv*/
+bin/
+native/wsl_bridge/build*/

@@ -1,0 +1,32 @@
+{
+    "AutoCombat": {
+        "action": {"type": "Custom", "param": {"custom_action": "AutoCombat"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "FarmEcho": {
+        "action": {"type": "Custom", "param": {"custom_action": "FarmEcho"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "Daily": {
+        "action": {"type": "Custom", "param": {"custom_action": "Daily"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "NightmareNest": {
+        "action": {"type": "Custom", "param": {"custom_action": "NightmareNest"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "Tacet": {
+        "action": {"type": "Custom", "param": {"custom_action": "Tacet"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "EnhanceEcho": {
+        "action": {"type": "Custom", "param": {"custom_action": "EnhanceEcho"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    }
+}
