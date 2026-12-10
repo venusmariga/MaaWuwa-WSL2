@@ -1,8 +1,8 @@
 <img src="https://huiji-public.huijistatic.com/wuwa/uploads/a/aa/%E9%B8%A3%E6%BD%AE_%E9%A3%9E%E8%A1%8C%E9%9B%AA%E7%BB%92.gif" alt="飞行雪绒" width="112">
 
-# MaaWuwa WSL2 分享版
+# MaaWuwa
 
-MaaWuwa 是《鸣潮》桌面辅助工具，支持自动战斗、刷 4C 声骸、日常任务、批量强化声骸，以及深塔、矩阵和海墟的自动编队和挑战。[更新日志](CHANGELOG.md)
+MaaWuwa 是《鸣潮》桌面辅助工具，运行在WSL2上，支持自动战斗、刷 4C 声骸、日常任务、批量强化声骸，以及深塔、矩阵和海墟的自动编队和挑战。[更新日志](CHANGELOG.md)
 
 本项目将 coco-ww 的队伍轴与战斗逻辑迁移到 MaaFramework，日常和声骸相关流程参考 ok-wuthering-waves，中文识别使用 MaaCommonAssets 提供的 OCR 模型。[coco-ww](https://github.com/wk321425/coco-ww) · [ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) · [MaaFramework](https://github.com/MaaXYZ/MaaFramework) · [MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets)
 
