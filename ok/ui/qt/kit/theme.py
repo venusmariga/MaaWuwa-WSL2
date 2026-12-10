@@ -158,6 +158,7 @@ class ThemeManager(QObject):
         super().__init__()
         self._mode = Theme.AUTO
         self._accent = QColor(DEFAULT_ACCENT)
+        self._surface_tones = ({}, {})
         self._roots = []
         self._watching_system = False
         self._backdrop = Backdrop.NONE
@@ -234,7 +235,18 @@ class ThemeManager(QObject):
         self._refresh()
 
     def tokens(self) -> dict:
-        return dict(DARK_TOKENS if self.is_dark() else LIGHT_TOKENS)
+        if self.is_dark():
+            return {**DARK_TOKENS, **self._surface_tones[1]}
+        return {**LIGHT_TOKENS, **self._surface_tones[0]}
+
+    def set_surface_palette(self, accent, light, dark):
+        """Update accent and both surface ramps in a single repolish."""
+        accent = QColor(accent)
+        tones = (dict(light), dict(dark))
+        if accent != self._accent or tones != self._surface_tones:
+            self._accent = accent
+            self._surface_tones = tones
+            self._refresh()
 
     def color(self, name: str) -> QColor:
         if name == "accent":

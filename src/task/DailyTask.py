@@ -20,6 +20,11 @@ USE_ECHO_BOX_FOR_DAILY = 'Use Echo Box for Daily Echo'
 
 class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
     maa_entry = "Daily"
+    settings_sections = (
+        ('体力分配', ('Which to Farm',)),
+        ('每日活跃度', ('Farm Nightmare Nest for Daily Echo', USE_ECHO_BOX_FOR_DAILY)),
+        ('后续任务', (ADDITIONAL_TASKS, 'Exit After Task')),
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

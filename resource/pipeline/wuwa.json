@@ -28,5 +28,20 @@
         "action": {"type": "Custom", "param": {"custom_action": "EnhanceEcho"}},
         "pre_delay": 0,
         "post_delay": 0
+    },
+    "Tower": {
+        "action": {"type": "Custom", "param": {"custom_action": "Tower"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "Matrix": {
+        "action": {"type": "Custom", "param": {"custom_action": "Matrix"}},
+        "pre_delay": 0,
+        "post_delay": 0
+    },
+    "Wastes": {
+        "action": {"type": "Custom", "param": {"custom_action": "Wastes"}},
+        "pre_delay": 0,
+        "post_delay": 0
     }
 }

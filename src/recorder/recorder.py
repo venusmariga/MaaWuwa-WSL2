@@ -511,7 +511,7 @@ class Recorder:
         if path.startswith(paths['ok']):
             return 'ok'
         if path.startswith(paths['char']):
-            base = os.path.basename(path)
+            base = os.path.basename(path).lower()
             return 'base' if base in ('basechar.py', 'charfactory.py', '__init__.py') else 'char'
         if path.startswith(paths['plumb']) or path.startswith(paths['scene']):
             # 持宏引擎 MacroKit 也在 src/combat 下, 但它是持宏队伍代码的基类, 跟 BaseChar 一样算经由。

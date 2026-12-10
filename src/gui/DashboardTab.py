@@ -5,7 +5,7 @@
 - 计时精度: src.timer_precision 最近一次实测
 - 日志: src.log_feed 在内存里留的最近几百条
 
-和主页一样是固定的深色, 不跟浅色主题走。
+颜色与桌面主题同步，号位与告警保留语义颜色。
 """
 import html
 import time
@@ -16,20 +16,18 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPlain
                                QVBoxLayout, QWidget)
 
 from ok import Logger, og
-from ok.ui.qt.kit.theme import FONT_FAMILY, MONO_FONT_FAMILY
-from src.gui.HomeTab import ACCENT, Avatar
+from ok.ui.qt.kit.theme import FONT_FAMILY, MONO_FONT_FAMILY, theme
+from src.gui.HomeTab import Avatar
 
 logger = Logger.get_logger(__name__)
 
-BG = '#0E1116'
-PANEL = '#151A21'
-PANEL_2 = '#1B222B'
-BORDER = '#232B36'
-TEXT = '#E6EDF3'
-SUB = '#8B98A8'
-DIM = '#6B7787'
-WARN = '#E3B341'
-DANGER = '#F87171'
+PANEL_2 = 'surface_alt'
+TEXT = 'text'
+SUB = 'text_secondary'
+DIM = 'text_tertiary'
+WARN = 'warning'
+DANGER = 'danger'
+ACCENT = 'accent'
 SLOT_COLORS = ('#F59E6B', '#9B8CFF', '#4ADE80')
 HIDDEN_COLOR = '#3A4250'
 
@@ -101,18 +99,24 @@ def log_html(record, labels, colors):
     source_color = colors.get(source, SUB)
     if len(text) > LOG_MAX_CHARS:
         text = text[:LOG_MAX_CHARS] + ' …'
-    parts = [f'<span style="color:{DIM}">{clock}</span>']
+    parts = [f'<span style="color:{_color(DIM)}">{clock}</span>']
     if name:
-        parts.append(f'<span style="color:{source_color}">{html.escape(name)}</span>')
-    parts.append(f'<span style="color:{color}">{html.escape(text)}</span>')
+        parts.append(f'<span style="color:{_color(source_color)}">{html.escape(name)}</span>')
+    parts.append(f'<span style="color:{_color(color)}">{html.escape(text)}</span>')
     return ' '.join(parts)
 
 
 # --- 小部件 ---------------------------------------------------------------------------
 
+def _color(value):
+    return value if value.startswith('#') else theme.color(value).name()
+
+
 def _style(label, size=13, weight=400, color=TEXT, mono=False):
     family = MONO_FONT_FAMILY if mono else FONT_FAMILY
-    label.setStyleSheet(f'color: {color}; background: transparent; font-family: {family}; '
+    label.setProperty('wulanTone', '' if color.startswith('#') else color)
+    custom = f'color: {color};' if color.startswith('#') else ''
+    label.setStyleSheet(f'{custom} background: transparent; font-family: {family}; '
                         f'font-size: {size}px; font-weight: {weight};')
 
 
@@ -125,7 +129,7 @@ def _label(text='', size=13, weight=400, color=TEXT, mono=False):
 def _panel(title=None):
     frame = QFrame()
     frame.setObjectName('panel')
-    frame.setStyleSheet(f'QFrame#panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; }}')
+    frame.setProperty('wulanPanel', 'toolbar')
     column = QVBoxLayout(frame)
     column.setContentsMargins(14, 12, 14, 14)
     column.setSpacing(8)
@@ -152,7 +156,7 @@ class FieldTimeline(QWidget):
         bar = QRectF(0, 0, self.width(), 26)
         path = QPainterPath()
         path.addRoundedRect(bar, 5, 5)
-        painter.fillPath(path, QColor(PANEL_2))
+        painter.fillPath(path, theme.color(PANEL_2))
         painter.setClipPath(path)
         span = self._end - self._start
         for t0, t1, slot in self._segments:
@@ -161,8 +165,8 @@ class FieldTimeline(QWidget):
             painter.fillRect(QRectF(x0, 0, max(1.0, x1 - x0), bar.height()), QColor(slot_color(slot)))
         painter.setClipping(False)
         if self._live:
-            painter.fillRect(QRectF(bar.width() - 2, -1, 2, bar.height() + 2), QColor(TEXT))
-        painter.setPen(QColor(DIM))
+            painter.fillRect(QRectF(bar.width() - 2, -1, 2, bar.height() + 2), theme.color(TEXT))
+        painter.setPen(theme.color(DIM))
         font = QFont(painter.font())
         font.setPixelSize(11)
         painter.setFont(font)
@@ -183,17 +187,17 @@ class Bar(QWidget):
         super().__init__(parent)
         self.setFixedHeight(10)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._fraction, self._color = 0.0, QColor(ACCENT)
+        self._fraction, self._color = 0.0, theme.color(ACCENT)
 
     def set_value(self, fraction, color):
-        self._fraction, self._color = max(0.0, min(1.0, fraction)), QColor(color)
+        self._fraction, self._color = max(0.0, min(1.0, fraction)), QColor(_color(color))
         self.update()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(PANEL_2))
+        painter.setBrush(theme.color(PANEL_2))
         painter.drawRoundedRect(QRectF(self.rect()), 5, 5)
         if self._fraction > 0:
             painter.setBrush(self._color)
@@ -204,7 +208,7 @@ class StatTile(QFrame):
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setObjectName('tile')
-        self.setStyleSheet(f'QFrame#tile {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; }}')
+        self.setProperty('wulanPanel', 'toolbar')
         column = QVBoxLayout(self)
         column.setContentsMargins(14, 10, 14, 10)
         column.setSpacing(2)
@@ -249,7 +253,7 @@ class MemberRow(QFrame):
     def set_active(self, active, color):
         background = PANEL_2 if active else 'transparent'
         edge = f'border-left: 2px solid {color};' if active else 'border-left: 2px solid transparent;'
-        self.setStyleSheet(f'QFrame#member {{ background: {background}; border-radius: 8px; {edge} }}')
+        self.setStyleSheet(f'QFrame#member {{ background: {_color(background) if active else background}; border-radius: 8px; {edge} }}')
 
 
 # --- 页面 -----------------------------------------------------------------------------
@@ -283,7 +287,7 @@ class DashboardTab(QWidget):
         self._timer.setInterval(REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(f'QWidget#coco_dashboard {{ background: {BG}; }}')
+
         self._build()
 
     # --- 搭界面 ---------------------------------------------------------------------
@@ -410,8 +414,9 @@ class DashboardTab(QWidget):
     def _build_logs(self):
         frame = QFrame()
         frame.setObjectName('logs')
-        frame.setFixedWidth(330)
-        frame.setStyleSheet(f'QFrame#logs {{ background: #0B0E12; border: 1px solid {BORDER}; border-radius: 10px; }}')
+        frame.setMinimumWidth(245)
+        frame.setMaximumWidth(330)
+        frame.setProperty('wulanPanel', 'toolbar')
         column = QVBoxLayout(frame)
         column.setContentsMargins(12, 10, 12, 12)
         column.setSpacing(8)
@@ -427,11 +432,7 @@ class DashboardTab(QWidget):
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFixedHeight(22)
-            button.setStyleSheet(
-                f'QPushButton {{ background: transparent; color: {SUB}; border: 0; border-radius: 5px; '
-                f'padding: 0 8px; font-family: {FONT_FAMILY}; font-size: 11px; }}'
-                f'QPushButton:checked {{ background: {PANEL_2}; color: {TEXT}; }}'
-                f'QPushButton:hover {{ color: {TEXT}; }}')
+            button.setProperty('wulanFilter', True)
             button.clicked.connect(lambda _=False, m=mode: self._set_log_mode(m))
             self.filter_group.addButton(button)
             self.filter_buttons[mode] = button
@@ -443,14 +444,7 @@ class DashboardTab(QWidget):
         self.log_view.setMaximumBlockCount(LOG_LINES)
         self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.log_view.setFrameShape(QFrame.Shape.NoFrame)
-        self.log_view.setStyleSheet(
-            f'QPlainTextEdit {{ background: transparent; color: {TEXT}; border: 0; '
-            f'font-family: {MONO_FONT_FAMILY}; font-size: 11px; }}'
-            f'QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}'
-            f'QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 4px; min-height: 24px; }}'
-            f'QScrollBar::handle:vertical:hover {{ background: {DIM}; }}'
-            f'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}'
-            f'QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}')
+        self.log_view.setObjectName('wulanLiveLog')
         column.addWidget(self.log_view, 1)
         return frame
 
@@ -644,7 +638,7 @@ class DashboardTab(QWidget):
 
     @staticmethod
     def _set_task_row(dot, detail, color, text):
-        dot.setStyleSheet(f'color: {color}; background: transparent; font-size: 10px;')
+        _style(dot, 10, color=color)
         detail.setText(text)
 
     def _refresh_logs(self):

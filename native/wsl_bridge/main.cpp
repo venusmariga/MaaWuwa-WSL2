@@ -90,7 +90,7 @@ void dimensions(JsonObject const& data, Frame const& frame) {
     data.Insert(L"height", JsonValue::CreateNumberValue(frame.height));
 }
 
-void serve(HWND window, int fps) {
+bool serve(HWND window, int fps) {
     if (!window)
         throw std::runtime_error("请先打开鸣潮并进入游戏");
     if (!visible(window))
@@ -128,8 +128,10 @@ void serve(HWND window, int fps) {
         }
     });
 
+    bool keep_open = true;
     try {
         auto hello = status(true);
+        hello.Insert(L"attached", JsonValue::CreateBooleanValue(true));
         wchar_t title[256]{};
         GetWindowTextW(window, title, ARRAYSIZE(title));
         hello.Insert(L"title", JsonValue::CreateStringValue(title));
@@ -147,6 +149,15 @@ void serve(HWND window, int fps) {
             const auto op = request->GetNamedString(L"op", L"");
             if (op == L"close") {
                 write_packet(status(true));
+                keep_open = false;
+                break;
+            }
+            if (op == L"detach") {
+                std::lock_guard lock(input_mutex);
+                input.release();
+                auto response = status(true);
+                response.Insert(L"attached", JsonValue::CreateBooleanValue(false));
+                write_packet(response);
                 break;
             }
             if (op == L"frame") {
@@ -199,8 +210,11 @@ void serve(HWND window, int fps) {
                 input.release();
                 response = status(false, error.message());
             }
+            const bool exiting = op == L"exit_game" && response.GetNamedBoolean(L"ok");
+            if (exiting)
+                response.Insert(L"attached", JsonValue::CreateBooleanValue(false));
             write_packet(response);
-            if (op == L"exit_game" && response.GetNamedBoolean(L"ok"))
+            if (exiting)
                 break;
         }
     } catch (...) {
@@ -212,6 +226,37 @@ void serve(HWND window, int fps) {
     watchdog.request_stop();
     watchdog.join();
     input.release();
+    return keep_open;
+}
+
+void serve_idle(HWND window, int fps) {
+    auto hello = status(true);
+    hello.Insert(L"attached", JsonValue::CreateBooleanValue(false));
+    write_packet(hello);
+    while (auto request = read_request()) {
+        const auto op = request->GetNamedString(L"op", L"");
+        if (op == L"close") {
+            write_packet(status(true));
+            return;
+        }
+        hstring error;
+        if (op == L"attach") {
+            try {
+                if (!serve(window ? window : find_game_window(), fps))
+                    return;
+                continue;
+            } catch (const std::exception& exception) {
+                error = to_hstring(exception.what());
+            } catch (const hresult_error& exception) {
+                error = exception.message();
+            }
+        } else {
+            error = L"Windows 桥接尚未连接鸣潮";
+        }
+        auto response = status(false, error);
+        response.Insert(L"attached", JsonValue::CreateBooleanValue(false));
+        write_packet(response);
+    }
 }
 }
 
@@ -224,12 +269,15 @@ int wmain(int argc, wchar_t** argv) {
     try {
         int fps = 60;
         HWND window = nullptr;
+        bool defer_attach = false;
         for (int index = 1; index < argc; ++index) {
             const std::wstring_view option(argv[index]);
             if (option == L"--fps" && index + 1 < argc) {
                 fps = std::stoi(argv[++index]);
                 if (fps < 1 || fps > 120)
                     throw std::runtime_error("--fps 必须在 1 至 120 之间");
+            } else if (option == L"--defer-attach") {
+                defer_attach = true;
 #ifdef MAAWUWA_BRIDGE_TEST_WINDOW
             } else if (option == L"--test-hwnd" && index + 1 < argc) {
                 window = reinterpret_cast<HWND>(std::stoull(argv[++index]));
@@ -240,7 +288,10 @@ int wmain(int argc, wchar_t** argv) {
                 throw std::runtime_error("无法识别 Windows 桥接启动参数");
             }
         }
-        serve(window ? window : find_game_window(), fps);
+        if (defer_attach)
+            serve_idle(window, fps);
+        else
+            serve(window ? window : find_game_window(), fps);
         return 0;
     } catch (const std::exception& exception) {
         error = to_hstring(exception.what());

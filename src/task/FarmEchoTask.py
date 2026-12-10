@@ -31,6 +31,12 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
     }
 
     maa_entry = "FarmEcho"
+    settings_sections = (
+        ('目标与传送', ('Teleport to Boss', 'Boss')),
+        ('战斗与循环', ('Repeat Farm Count', 'Combat Wait Time', 'Use Liberation',
+                          'Switch to Healer before and after Combat')),
+        ('声骸拾取', ('Echo Pickup Method',)),
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

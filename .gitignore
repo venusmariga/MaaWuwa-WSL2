@@ -6,3 +6,7 @@ __pycache__/
 .venv*/
 bin/
 native/wsl_bridge/build*/
+cache/
+.pytest_cache/
+.codex-attachments/
+dist/

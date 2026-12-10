@@ -19,6 +19,49 @@ QWidget#kitSidebar {{
     border-right: 1px solid {frame_separator};
 }}
 
+/* MaaWuwa desktop: launch is primary, task actions are secondary.
+   Use the kit tone ramp and shared 8 px spacing rhythm. */
+QWidget#wulanRoot, QWidget#coco_home, QWidget#coco_dashboard {{ background: {window}; }}
+QFrame#wulanSidebar {{ background: {sidebar}; border-right: 1px solid {separator}; }}
+QPushButton#wulanNav {{
+    text-align: left; padding: 0 12px; border: 1px solid transparent; border-radius: 8px;
+    color: {text_secondary}; font-weight: 500; background: transparent;
+}}
+QPushButton#wulanNav:hover {{ background: {control_hover}; }}
+QPushButton#wulanNav:checked {{ background: {accent_soft_strong}; color: {text}; font-weight: 600; }}
+QPushButton#wulanNav:focus, QPushButton[wulanButton="true"]:focus {{ border: 1px solid {accent}; }}
+QTabWidget#wulanPages::pane {{ border: none; }}
+QFrame[wulanPanel="toolbar"] {{ background: {surface}; border: 1px solid {border}; border-radius: 14px; }}
+QLabel[wulanIcon="true"] {{ background: {accent_soft}; border-radius: 10px; }}
+QLabel[wulanHint="true"] {{ color: {text_secondary}; }}
+QPushButton[wulanButton="true"] {{
+    padding: 0 12px; border: 1px solid {border_strong}; border-radius: 9px;
+    background: {surface}; color: {text}; font-weight: 600;
+}}
+QPushButton[wulanButton="true"]:hover {{ background: {control_hover}; }}
+QPushButton[wulanButton="true"]:pressed {{ background: {control_pressed}; }}
+QPushButton[wulanButton="true"][kind="accent"] {{ background: {accent}; color: white; border-color: {accent}; }}
+QPushButton[wulanButton="true"][kind="accent"]:hover {{ background: {accent_hover}; }}
+QPushButton[wulanButton="true"][kind="icon"] {{ padding: 0; background: transparent; border-color: transparent; }}
+QPushButton[wulanButton="true"][kind="icon"]:hover {{ background: {control_hover}; }}
+QPushButton[wulanButton="true"]:disabled {{ background: {surface_alt}; color: {text_disabled}; border-color: {border}; }}
+QLabel[wulanRole="team"] {{ color: {text}; font-size: 32px; font-weight: 700; }}
+QWidget#coco_home QLabel[wulanRole="brand"] {{ color: {brand_text}; font-family: Georgia, "DejaVu Serif", serif; font-size: 64px; font-style: italic; font-weight: 400; }}
+QWidget#coco_home QLabel[wulanRole="tagline"] {{ color: {text_secondary}; font-size: 17px; font-weight: 500; }}
+QFrame#wulanBrandUnderline, QFrame#wulanTeamMarker {{ background: {accent_line}; border-radius: 2px; }}
+QPushButton#wulanHeroLaunch[wulanButton="true"] {{ border-radius: 20px; font-size: 15px; }}
+QLabel[wulanRole="stat"] {{ color: {text}; font-size: 21px; font-weight: 600; }}
+QLabel[wulanTone="text"] {{ color: {text}; }}
+QLabel[wulanTone="text_secondary"], QLabel[wulanTone="text_tertiary"] {{ color: {text_secondary}; }}
+QLabel[wulanTone="accent"] {{ color: {text}; }}
+QLabel[wulanTone="warning"] {{ color: {warning}; }}
+QLabel[wulanTone="danger"] {{ color: {danger}; }}
+QPushButton[wulanFilter="true"] {{
+    background: transparent; color: {text_secondary}; border: 0; border-radius: 5px; padding: 0 8px;
+}}
+QPushButton[wulanFilter="true"]:checked {{ background: {accent_soft_strong}; color: {text}; }}
+QPlainTextEdit#wulanLiveLog {{ background: transparent; border: 0; font-family: {mono}; font-size: 11px; }}
+
 QLabel {{ background: transparent; }}
 QLabel[role="display"] {{ font-size: 24px; font-weight: 700; }}
 QLabel[role="title"] {{ font-size: 20px; font-weight: 700; }}
@@ -261,6 +304,11 @@ QWidget#kitTitleBar {{
 QLabel#titleBadge {{
     color: {text_secondary}; border: 1px solid {border_strong}; border-radius: 5px; padding: 0 7px;
 }}
+QWidget#kitTitleBar[wulan="true"] {{ background: {surface_alt}; }}
+QWidget#kitTitleBar[wulan="true"] QLabel[role="strong"] {{ color: {text}; font-size: 16px; }}
+QWidget#kitTitleBar[wulan="true"] QLabel#titleBadge {{
+    color: {text_secondary}; border: 0; border-left: 1px solid {border_strong}; border-radius: 0; padding: 0 0 0 12px;
+}}
 QFrame#navSeparator {{ background: {separator}; }}
 NavItem {{
     background: transparent;
@@ -434,6 +482,7 @@ def build_stylesheet(manager) -> str:
         font=FONT_FAMILY,
         mono=MONO_FONT_FAMILY,
         accent=accent.name(),
+        brand_text=tokens["text"] if dark else _shift(accent, -0.065),
         accent_hover=_shift(accent, 0.06 if dark else -0.05),
         accent_pressed=_shift(accent, -0.05 if dark else -0.1),
         accent_soft=rgba(accent, 0.14),

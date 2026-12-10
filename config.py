@@ -8,8 +8,8 @@ from src.game_launcher import get_game_launch_arguments
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
-# coco-ww 自己的版本号; 程序底子是上游 ok-wuthering-waves v3.8.0 (ok-script 3.0.5b7), 之后的角色和功能适配自己做
-version = "v1.0.11"
+# MaaWuwa 的发行版本和 ok-wuthering-waves 的基础版本。
+version = "v0.2.0"
 base_version = "v3.8.0"
 
 
@@ -279,6 +279,9 @@ config = {
         ["src.task.EnhanceEchoTask", "EnhanceEchoTask"],
         ["src.task.ForgeryTask", "ForgeryTask"],
         ["src.task.SimulationTask", "SimulationTask"],
+        ["src.task.TowerTask", "TowerTask"],
+        ["src.task.MatrixTask", "MatrixTask"],
+        ["src.task.WastesTask", "WastesTask"],
     ], 'trigger_tasks': [
         ["src.task.AutoCombatTask", "AutoCombatTask"],
         ["src.recorder.AxisRecorder", "AxisRecorderTask"],
@@ -291,12 +294,13 @@ config = {
         # 详细面板: 队伍谁在场、场上时间线、延迟、每圈用时、实时日志; 在「运行」分组里跟在「任务」后面
         ["src.gui.DashboardTab", "DashboardTab"],
         ["src.gui.CharacterCodeTab", "CharacterCodeTab"],
+        ["src.gui.EndgameTab", "EndgameTab"],
         ["src.recorder.RecorderTab", "AxisRecorderTab"],
     ],
     # 页面放在标题栏顶部一排, 不用左边侧栏 (主页设计稿的样子)。按类名对应页面:
     # tabs 是左边的标签, actions 是右边的按钮, 其余页面 (角色设置/游戏快捷键/通知/诊断/设置/关于…) 收进右边齿轮菜单
     'top_nav': {
-        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'AxisRecorderTab', 'LogPage'],
+        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'EndgameTab', 'AxisRecorderTab', 'LogPage'],
         'actions': ['DashboardTab'],
         'labels': {'HomeTab': '首页', 'TasksPage': '任务设置'},
         'accent': '#F2C14E',

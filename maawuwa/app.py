@@ -13,10 +13,10 @@ import time
 from threading import Thread
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, QTimer, QTranslator, Qt, Signal
+from PySide6.QtCore import QObject, QSize, QTimer, QTranslator, Qt, Signal
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QMainWindow, QMessageBox, QScrollArea,
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QMessageBox, QPushButton, QScrollArea,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -33,11 +33,13 @@ from ok.core.screenshot import Screenshot
 from ok.core.translation import LocaleName, get_translations
 from ok.feature.FeatureSet import FeatureSet
 from ok.task.TaskExecutor import TaskExecutor
-from ok.ui.qt.kit.buttons import Button
+from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.feedback import show_toast
 from ok.ui.qt.kit.inputs import ComboBox
+from ok.ui.qt.kit.icons import icon as kit_icon
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.theme import theme
+from ok.ui.qt.kit.window import KitWindow
 from ok.ui.qt.shell.log_page import LogPage
 from ok.ui.qt.tasks.config_form import ConfigForm
 from ok.ui.qt.tasks.tasks_page import TasksPage
@@ -46,6 +48,7 @@ from ok.util.logger import Logger, config_logger
 from src.game_launcher import detect_game_package
 from src.globals import Globals
 from src.scene.WWScene import WWScene
+from src.gui.wulan import wallpaper_theme
 
 ROOT = Path(__file__).resolve().parents[1]
 logger = Logger.get_logger(__name__)
@@ -98,15 +101,17 @@ class StartController(QObject):
         self.requested = False
         self.connected.connect(self._finish)
 
-    def start(self, task=None):
+    def start(self, task=None, *, launch_if_missing=False):
         if task is not None and task not in self.pending:
             self.pending.append(task)
         self.requested = True
+        if self.connecting:
+            return
         if self.runtime.device.capture_method.connected():
             self._finish(None)
-        elif not self.connecting:
+        else:
             self.connecting = True
-            Thread(target=self._connect, name="MaaWin32Connect", daemon=True).start()
+            Thread(target=self._connect, args=(launch_if_missing,), name="MaaWin32Connect", daemon=True).start()
 
     start_device = start
 
@@ -125,10 +130,10 @@ class StartController(QObject):
         for task in tasks:
             communicate.task.emit(task)
 
-    def _connect(self):
+    def _connect(self, launch_if_missing):
         error = None
         try:
-            self.runtime.connect_device()
+            self.runtime.connect_device(launch_if_missing=launch_if_missing)
         except Exception as exc:
             logger.warning(str(exc))
             error = str(exc)
@@ -140,9 +145,9 @@ class StartController(QObject):
         requested, self.requested = self.requested, False
         if self.runtime.exit_event.is_set():
             return
-        if error:
+        if error and requested:
             communicate.notification.emit(error, "连接鸣潮", True, False, None, None, None)
-        elif requested:
+        elif not error and requested:
             self.runtime.executor.start()
             for task in tasks:
                 task.enable()
@@ -154,6 +159,7 @@ class Runtime:
     def __init__(self, debug=False, wsl_fps=60):
         self.config = dict(config, debug=debug, locale=LocaleName("zh_CN"))
         self.wsl = sys.platform != 'win32'
+        self.bridge_starting = False
         if self.wsl:
             self.config['log_file'] = 'logs/MaaWuwa-WSL.log'
             self.config['error_log_file'] = 'logs/MaaWuwa-WSL_error.log'
@@ -207,16 +213,44 @@ class Runtime:
     def tr(self, text):
         return self.translations.gettext(text) if text else text
 
-    def connect_device(self):
+    def prepare_bridge(self):
+        self.bridge_starting = True
+        Thread(target=self._start_bridge, name="MaaWSLBridge", daemon=True).start()
+
+    def _start_bridge(self):
+        try:
+            self.device.start_bridge()
+        except Exception as error:
+            logger.warning(f'Windows 桥接启动失败：{error}')
+        finally:
+            self.bridge_starting = False
+
+    def connect_device(self, *, launch_if_missing=False):
         if self.wsl:
             self.device.connect()
             return
         window = find_game_window()
+        if window is None and launch_if_missing:
+            self.launch_game()
+            deadline = time.monotonic() + 90
+            while window is None and time.monotonic() < deadline:
+                if self.exit_event.wait(0.5):
+                    return
+                window = find_game_window()
         if window is None:
             raise RuntimeError('请先启动鸣潮并进入游戏')
         if self.device.config['interaction'] == 'Seize':
             window.activate()
         self.device.connect(window)
+
+    @staticmethod
+    def launch_game():
+        executable = calculate_pc_exe_path(None)
+        if not executable or not Path(executable).is_file():
+            raise RuntimeError("没有找到鸣潮启动程序，请从官方启动器打开游戏")
+        package = detect_game_package(executable)
+        args = [executable, f"-krqlv={package}"] if package else [executable]
+        subprocess.Popen(args, cwd=Path(executable).parent)
 
     def close(self):
         self.executor.stop()
@@ -227,55 +261,95 @@ class Runtime:
             self.executor.destroy()
 
 
-class Window(QMainWindow):
-    """Keep the existing Qt kit. Connection is the primary toolbar action."""
+class Window(KitWindow):
+    """Pages share a source sidebar and the wallpaper-derived Qt palette."""
     def __init__(self, runtime):
-        super().__init__()
+        super().__init__(client_frame=True)
         self.runtime = runtime
         self._pages = {}
         self.run_bar = self
         self._registered_hotkey = ""
         self.setWindowTitle("MaaWuwa")
         self.setWindowIcon(QIcon(str(ROOT / "icons" / "icon.png")))
+        self.title_bar.setProperty('wulan', True)
+        self.title_bar.set_badge('尚未连接鸣潮')
+        # Both status labels use the Qt Kit caption style and title-bar spacing.
+        self.bridge_badge = None
+        if runtime.wsl:
+            self.bridge_badge = Label('', 'caption', self.title_bar)
+            self.bridge_badge.setObjectName('titleBadge')
+            layout = self.title_bar.layout()
+            layout.insertWidget(layout.indexOf(self.title_bar.badge_label) + 1, self.bridge_badge,
+                                0, Qt.AlignmentFlag.AlignVCenter)
+        self.title_bar.minimize_button.setAccessibleName('最小化')
+        self.title_bar.maximize_button.setAccessibleName('最大化或还原')
+        self.title_bar.close_button.setAccessibleName('关闭')
         self.setMinimumSize(1000, 700)
         self.resize(1200, 800)
 
-        root = QWidget()
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(16, 12, 16, 12)
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        self.status = Label("尚未连接鸣潮", "caption")
-        self.connect = Button("连接鸣潮", "play", "primary")
-        self.connect.clicked.connect(lambda: runtime.start_controller.start())
-        self.pause = Button("暂停", "pause")
-        self.pause.clicked.connect(self.toggle_pause)
-        launch = Button("启动游戏")
-        launch.clicked.connect(self.launch_game)
-        toolbar.addWidget(self.status, 1)
-        if not runtime.wsl:
-            toolbar.addWidget(launch)
-        toolbar.addWidget(self.connect)
-        toolbar.addWidget(self.pause)
-        layout.addLayout(toolbar)
+        root = self.body
+        root.setObjectName('wulanRoot')
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        sidebar = QFrame()
+        sidebar.setObjectName('wulanSidebar')
+        sidebar.setFixedWidth(176)
+        navigation = QVBoxLayout(sidebar)
+        navigation.setContentsMargins(12, 20, 12, 16)
+        navigation.setSpacing(6)
+        shell.addWidget(sidebar)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        shell.addWidget(body, 1)
 
         self.tabs = QTabWidget()
+        self.tabs.setObjectName('wulanPages')
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().hide()
         layout.addWidget(self.tabs, 1)
-        self.setCentralWidget(root)
         og.main_window = self
         from src.gui.HomeTab import HomeTab
         from src.gui.CharacterCodeTab import CharacterCodeTab
         from src.gui.DashboardTab import DashboardTab
+        from src.gui.EndgameTab import EndgameTab
         from src.recorder.RecorderTab import AxisRecorderTab
-        pages = [("首页", HomeTab()), ("任务设置", TasksPage(title="任务设置")), ("队伍工坊", CharacterCodeTab()),
-                 ("跑轴记录", AxisRecorderTab()), ("实时面板", DashboardTab()),
-                 ("日志", LogPage(runtime.config["log_file"])), ("设置", self.settings())]
-        for title, page in pages:
+        home = HomeTab()
+        home.wallpaper_changed.connect(self._apply_wallpaper)
+        settings = self.settings()
+        pages = [("首页", "home", home), ("任务设置", "tasks", TasksPage(title="任务设置")),
+                 ("队伍工坊", "code", CharacterCodeTab()), ("自动打本", "gamepad", EndgameTab()),
+                 ("跑轴记录", "play", AxisRecorderTab()),
+                 ("实时面板", "pulse", DashboardTab()),
+                 ("日志", "file", LogPage(runtime.config["log_file"])), ("设置", "gear", settings)]
+        self._nav = QButtonGroup(self)
+        self._nav_icons = []
+        for index, (title, icon_name, page) in enumerate(pages):
             if hasattr(page, "executor"):
                 page.executor = runtime.executor
             self._pages[type(page).__name__] = page
             self.tabs.addTab(page, title)
+            button = QPushButton(title)
+            button.setObjectName('wulanNav')
+            button.setCheckable(True)
+            button.setMinimumHeight(40)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setIconSize(QSize(16, 16))
+            self._nav.addButton(button, index)
+            self._nav_icons.append((button, icon_name))
+            if page is settings:
+                navigation.addStretch(1)
+            navigation.addWidget(button)
+        self._pages['SettingsPage'] = settings
+        self._nav.button(0).setChecked(True)
+        self._nav.idClicked.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self._select_navigation)
+
+        self._apply_wallpaper(home.team_block.image)
+        theme.changed.connect(self._recolor_navigation)
+        self._recolor_navigation()
 
         theme.install(self)
         communicate.notification.connect(self.notify)
@@ -287,17 +361,40 @@ class Window(QMainWindow):
         self.timer = QTimer(self, interval=250)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
+        if runtime.wsl:
+            runtime.prepare_bridge()
         self.refresh()
+
+    @staticmethod
+    def _apply_wallpaper(image):
+        theme.set_surface_palette(*wallpaper_theme(image))
+
+    def _recolor_navigation(self):
+        for button, icon_name in self._nav_icons:
+            button.setIcon(kit_icon(icon_name, theme.color('text_secondary')))
+
+    def _select_navigation(self, index):
+        button = self._nav.button(index)
+        if button is not None:
+            button.setChecked(True)
 
     def settings(self):
         panel = QWidget()
+        panel.setObjectName('scrollContents')
         content = QVBoxLayout(panel)
-        content.setContentsMargins(16, 12, 16, 12)
-        content.setSpacing(12)
+        content.setContentsMargins(24, 20, 24, 24)
+        content.setSpacing(16)
+        content.addWidget(Label('设置', 'title'))
+        connection = Card()
+        connection_layout = QVBoxLayout(connection)
+        connection_layout.setContentsMargins(16, 12, 16, 12)
+        connection_layout.setSpacing(8)
+        connection_layout.addWidget(Label('连接与操作', 'subtitle'))
+        content.addWidget(connection)
         if self.runtime.wsl:
-            content.addWidget(Label("WSL 桥接 · WGC 原始 BGR · 后台 PostMessage", "caption"))
+            connection_layout.addWidget(Label("WSL 桥接 · WGC 原始 BGR · 后台 PostMessage", "secondary"))
         else:
-            content.addWidget(Label("连接方式在下次启动 MaaWuwa 后生效", "caption"))
+            connection_layout.addWidget(Label("连接方式在下次启动 MaaWuwa 后生效", "secondary"))
         for key, title, values in (() if self.runtime.wsl else (
             ("interaction", "输入方式", {"PostMessage": "后台 PostMessage", "Seize": "前台 Seize"}),
             ("capture", "截图方式", {"FramePool": "Windows Graphics Capture", "PrintWindow": "PrintWindow",
@@ -313,7 +410,7 @@ class Window(QMainWindow):
                 lambda index, key=key, keys=tuple(values): device_config.__setitem__(key, keys[index])
             )
             row.addWidget(combo)
-            content.addLayout(row)
+            connection_layout.addLayout(row)
 
         for option in self.runtime.config["global_configs"]:
             if option.name == "Basic Options":
@@ -334,7 +431,7 @@ class Window(QMainWindow):
 
                 keys.currentIndexChanged.connect(update_hotkey)
                 row.addWidget(keys)
-                content.addLayout(row)
+                connection_layout.addLayout(row)
                 continue
             if option.name not in {"Game Hotkey", "Character Config", "Monthly Card Config"}:
                 continue
@@ -354,6 +451,11 @@ class Window(QMainWindow):
     def open_page(self, name):
         if isinstance(name, str) and name in self._pages:
             self.switch_to(self._pages[name])
+
+    def open_endgame(self, mode):
+        page = self._pages["EndgameTab"]
+        page.show_mode(mode)
+        self.switch_to(page)
 
     def show_task(self, task):
         page = self._pages["TasksPage"]
@@ -377,7 +479,7 @@ class Window(QMainWindow):
                 self.notify(f"{wanted} 已被其他程序占用", "启动 / 暂停热键", True)
 
     def nativeEvent(self, event_type, message):
-        if not self.runtime.wsl and event_type == b"windows_generic_MSG":
+        if sys.platform == 'win32' and event_type == b"windows_generic_MSG":
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == 0x0312 and msg.wParam == HOTKEY_ID:
                 self.toggle_executor()
@@ -404,40 +506,35 @@ class Window(QMainWindow):
     def toggle_pause(self):
         executor = self.runtime.executor
         if executor.paused or not executor.connected():
-            self.runtime.start_controller.start()
+            self.runtime.start_controller.start(launch_if_missing=not self.runtime.wsl)
         else:
             executor.pause()
 
-    def launch_game(self):
-        executable = calculate_pc_exe_path(None)
-        if not executable or not Path(executable).is_file():
-            self.notify("没有找到鸣潮启动程序，请从官方启动器打开游戏", "启动游戏", True)
-            return
-        try:
-            package = detect_game_package(executable)
-            args = [executable, f"-krqlv={package}"] if package else [executable]
-            subprocess.Popen(args, cwd=Path(executable).parent)
-        except OSError as error:
-            self.notify(str(error), "启动游戏", True)
-
     def refresh(self):
         device = self.runtime.device.get_preferred_device()
-        connecting = self.runtime.start_controller.connecting
+        control = self.runtime.start_controller
         connected = device and device["connected"]
-        on_home = self.tabs.currentIndex() == 0
-        self.connect.setVisible(not on_home and not connected)
-        self.pause.setVisible(not on_home and bool(connected))
-        self.connect.setEnabled(not connecting and not connected)
-        self.pause.setEnabled(bool(connected))
-        self.pause.setText("继续" if self.runtime.executor.paused else "暂停")
-        if connecting:
-            message = "正在连接鸣潮…"
+        if control.connecting and control.requested:
+            message = "正在启动或连接鸣潮…"
         elif connected:
             state = "已暂停" if self.runtime.executor.paused else "已连接"
             message = f"鸣潮 {state} · {device['resolution']}"
         else:
             message = "尚未连接鸣潮"
-        self.status.setText(message)
+        self.title_bar.set_badge(message)
+        if self.bridge_badge is not None:
+            bridge = self.runtime.device
+            if bridge.bridge_running:
+                status = '桥接已启动'
+            elif self.runtime.bridge_starting:
+                status = '正在启动桥接…'
+            elif bridge.bridge_error:
+                status = '桥接启动失败'
+            else:
+                status = '桥接未启动'
+            if self.bridge_badge.text() != status:
+                self.bridge_badge.setText(status)
+            self.bridge_badge.setToolTip(bridge.bridge_error)
 
     def notify(self, message, title=None, error=False, tray=False, show_tab=None, params=None, images=None):
         message = self.runtime.tr(message)
@@ -465,7 +562,8 @@ def main(argv=None):
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--check", action="store_true", help="检查本地依赖、资源和任务注册")
     parser.add_argument("--task", choices=["AutoCombatTask", "FarmEchoTask", "DailyTask",
-                                           "NightmareNestTask", "TacetTask", "EnhanceEchoTask"])
+                                           "NightmareNestTask", "TacetTask", "EnhanceEchoTask",
+                                           "TowerTask", "MatrixTask", "WastesTask"])
     parser.add_argument('--wsl-fps', type=int, choices=range(1, 121), default=60, metavar='1..120')
     parser.add_argument('--probe-wgc', action='store_true', help='通过 WSL 实测 3 秒 WGC 读帧，不发送输入')
     options = parser.parse_args(argv)

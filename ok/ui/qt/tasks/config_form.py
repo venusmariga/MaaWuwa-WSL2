@@ -49,6 +49,7 @@ class ConfigContentMixin:
                     if key not in added_keys and not key.startswith('_') and not self.__is_hidden_config(key):
                         if self.__is_button_config(the_type) and not self.__is_sub_config_key(key):
                             self.__addConfigWithSubConfigs(key, None, added_keys, set())
+        self._config_groups = self.__build_config_groups()
         self.__setup_sub_configs()
         self.add_buttons()
         self._adjust_config_content_size()
@@ -105,9 +106,6 @@ class ConfigContentMixin:
         )
 
     def __setup_sub_configs(self):
-        if not self.sub_configs_rules:
-            return
-
         for key in self.sub_configs_rules:
             widget = self.config_widget_by_key.get(key)
             # Editors announce every edit through one signal.
@@ -115,6 +113,29 @@ class ConfigContentMixin:
                 widget.value_changed.connect(self.__apply_sub_config_visibility)
 
         self.__apply_sub_config_visibility()
+
+    def __build_config_groups(self):
+        keys = dict.fromkeys(key for key in self.config_keys if not self.__is_sub_config_key(key))
+        groups = []
+        for title, section_keys in getattr(self.task, 'settings_sections', ()):
+            group = []
+            for key in section_keys:
+                if key in keys:
+                    group.append(key)
+                    del keys[key]
+            if group:
+                groups.append((self.__section_heading(title), group))
+        if keys:
+            heading = self.__section_heading('其他选项') if groups else None
+            groups.append((heading, list(keys)))
+        return groups
+
+    @staticmethod
+    def __section_heading(title):
+        heading = Label(title, 'subtitle')
+        heading.setContentsMargins(16, 14, 16, 4)
+        heading.setProperty('configSection', True)
+        return heading
 
     def __collect_sub_configs_rules(self):
         rules = {}
@@ -223,10 +244,13 @@ class ConfigContentMixin:
         for widget in self.config_widget_by_key.values():
             self.viewLayout.removeWidget(widget)
         insert_index = 0
-        for key in self.config_keys:
-            if self.__is_sub_config_key(key):
-                continue
-            insert_index = self.__insert_config_group(key, insert_index, set())
+        for heading, keys in self._config_groups:
+            if heading is not None:
+                self.viewLayout.removeWidget(heading)
+                self.viewLayout.insertWidget(insert_index, heading)
+                insert_index += 1
+            for key in keys:
+                insert_index = self.__insert_config_group(key, insert_index, set())
 
     def __insert_config_group(self, key, insert_index, inserting_keys):
         if key in inserting_keys or key not in self.config_widget_by_key:
@@ -316,6 +340,8 @@ class ConfigForm(ConfigContentMixin, QWidget):
         first = True
         for index in range(self.viewLayout.count()):
             widget = self.viewLayout.itemAt(index).widget()
-            if isinstance(widget, SettingRow) and not widget.isHidden():
+            if widget.property('configSection'):
+                first = True
+            elif isinstance(widget, SettingRow) and not widget.isHidden():
                 widget.set_first(first)
                 first = False

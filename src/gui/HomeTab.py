@@ -1,63 +1,44 @@
-"""主页: 背景是玩家自己选的图, 上面两张毛玻璃卡片放最常用的两件事 —— 自动战斗和刷4C。
-
-- 右上角的「启动 F9」是整个识别的总开关 (跟其他页运行栏右边那个按钮是同一个);
-  自动战斗卡片底下的开关只管自动战斗这一个任务, 不碰总开关
-- 细的设置还在「任务」页, 卡片右上角的齿轮直接跳过去
-- 运行时顶部有一条状态, 点「详细」或右上角「详细面板」去详细面板 (DashboardTab)
-- 背景图从卡片上沿开始往下渐变成深色, 卡片和队伍像放在图的「地面」上
-
-Qt 的控件做不了 CSS 那种实时 backdrop-filter。这里在尺寸变化时把「背景图 + 底部渐变」合成一张,
-再缩小放大一遍当模糊底; 每张玻璃卡片画自己那块模糊底, 再盖一层半透明深色, 看起来一样。
-"""
+"""MaaWuwa overview, with a team banner and two task controls."""
 import json
+import re
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from ok import Logger, og
 from ok.ui.qt.kit.icons import icon as kit_icon
-from ok.ui.qt.kit.theme import FONT_FAMILY
-from ok.ui.qt.shell.run_bar import format_elapsed, game_display_name
+from ok.ui.qt.kit.theme import set_style_property, theme
+from ok.ui.qt.shell.run_bar import format_elapsed
 from ok.util.config import Config
+from src.endgame.axis_catalog import MODE_MATRIX, MODE_TOWER, MODE_WASTES
+from src.endgame.last_runs import LAST_RUNS_FILE, count_done, load_last_runs
+from src.endgame.planner import WASTES_ENDLESS
+from src.endgame.settings import load_settings, matrix_stable, tower_copy, wastes_level_picks
 
 logger = Logger.get_logger(__name__)
 
-ACCENT = '#F2C14E'
-ON_ACCENT = '#1A1408'
-WHITE = '#FFFFFF'
-TEXT_SECONDARY = 'rgba(255, 255, 255, 0.62)'
-FALLBACK_BG = QColor('#353B46')
-BASE = (12, 14, 19)  # 底部渐变最后落到的深色
-GLASS_ALPHA = 0.55
-TONE_COLORS = {
-    'idle': QColor(255, 255, 255, 102),
-    'success': QColor('#4ADE80'),
-    'accent': QColor(ACCENT),
-    'warning': QColor('#F5A524'),
-    'danger': QColor('#F87171'),
-}
-
 CONFIG_NAME = 'HomeTab'
 BG_KEY = 'Background Image'
-BG_FILE_STEM = 'home_background'  # 选的图复制成 configs/home_background.<后缀>, 原图挪走了也不丢
+BG_FILE_STEM = 'home_background'
+DEFAULT_BACKGROUND = Path(__file__).resolve().parents[2] / 'assets' / 'wulan-home.png'
+QUICK_TASK_KEY = 'Quick Task'
+DEFAULT_QUICK_TASK = 'FarmEchoTask'
+ENDGAME_SHORTCUTS = {
+    'TowerTask': (MODE_TOWER, '逆境深塔'),
+    'MatrixTask': (MODE_MATRIX, '终焉矩阵'),
+    'WastesTask': (MODE_WASTES, '冥歌海墟'),
+}
 BG_MAX_SIDE = 3840
 CHAR_HEADS = Path('assets') / 'char_heads'
 RUNS_DIR = Path('logs') / 'axis_runs'
 
-CARD_WIDTH = 290
-STACK_BELOW = 900  # 内容区比这窄时队伍放到卡片上面
-FADE_LEAD = 64  # 渐变从卡片上沿再往上这么多开始
-# (位置, 不透明度): 位置 0 是渐变起点, 1 是页面底; 先慢后快, 到底接近实色
-FADE_STOPS = ((0.0, 0.0), (0.26, 0.3), (0.52, 0.66), (0.78, 0.9), (1.0, 0.97))
-BLUR_DOWNSCALE = 18
 REFRESH_MS = 1000
 LAST_RUN_CACHE_SECONDS = 15
 
-INTERACTION_NAMES = {'SendInput': '前台输入', 'Pynput': '前台输入 (Pynput)', 'PostMessage': '后台输入'}
 NO_TELEPORT = 'No'
 
 
@@ -71,13 +52,6 @@ def cover_source_rect(src_w, src_h, dst_w, dst_h):
     w = min(src_w, round(dst_w / scale))
     h = min(src_h, round(dst_h / scale))
     return (src_w - w) // 2, (src_h - h) // 2, w, h
-
-
-def fade_top(height, bottom_top, lead=FADE_LEAD):
-    """渐变起点的 y: 下面那排卡片的上沿再往上 lead, 但至少留出页面下面四分之一来渐变。"""
-    if height <= 0:
-        return 0
-    return max(0, min(bottom_top - lead, int(height * 0.75)))
 
 
 def class_name(cls_or_name):
@@ -143,7 +117,7 @@ def run_view(run_button, hotkey):
 
     run_button 是运行栏按钮现在的状态 (start / pause / cancel / disabled), 点它就是按 F9。
     """
-    suffix = f'  {hotkey}' if hotkey else ''
+    suffix = f'({hotkey})' if hotkey else ''
     if run_button == 'pause':
         return f'暂停{suffix}', 'pause', 'dark', True
     if run_button == 'cancel':
@@ -206,79 +180,60 @@ def format_number(value):
 
 # --- 小部件 ---------------------------------------------------------------------------
 
-def _label(text='', size=13, weight=400, color=WHITE, parent=None):
-    label = QLabel(text, parent)
-    label.setStyleSheet(f'color: {color}; background: transparent; font-family: {FONT_FAMILY}; '
-                        f'font-size: {size}px; font-weight: {weight};')
+def _label(text='', role=None):
+    label = QLabel(text)
+    if role:
+        label.setProperty('role', role)
     return label
 
 
-def _shadow(widget, blur=22, alpha=150):
-    effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(blur)
-    effect.setOffset(0, 1)
-    effect.setColor(QColor(0, 0, 0, alpha))
-    widget.setGraphicsEffect(effect)
-
-
-BUTTON_STYLES = {
-    'accent': (f'background: {ACCENT}; color: {ON_ACCENT}; border: 0;', 'background: #F6CF6E;', 'background: #DDAE3F;'),
-    'glass': ('background: rgba(255, 255, 255, 0.10); color: #FFFFFF; border: 1px solid rgba(255, 255, 255, 0.24);',
-              'background: rgba(255, 255, 255, 0.17);', 'background: rgba(255, 255, 255, 0.07);'),
-    'dark': ('background: rgba(12, 14, 20, 0.6); color: #FFFFFF; border: 1px solid rgba(255, 255, 255, 0.12);',
-             'background: rgba(30, 33, 42, 0.75);', 'background: rgba(12, 14, 20, 0.8);'),
-    'dashed': ('background: transparent; color: rgba(255, 255, 255, 0.85); border: 1px dashed rgba(255, 255, 255, 0.38);',
-               'background: rgba(255, 255, 255, 0.10);', 'background: rgba(255, 255, 255, 0.05);'),
-    'icon': ('background: transparent; color: rgba(255, 255, 255, 0.75); border: 0;',
-             'background: rgba(255, 255, 255, 0.12);', 'background: rgba(255, 255, 255, 0.06);'),
-}
-
-
-def style_button(button, kind, radius=12, size=15, weight=700):
-    base, hover, pressed = BUTTON_STYLES[kind]
-    button.setStyleSheet(
-        f'QPushButton {{ {base} border-radius: {radius}px; font-family: {FONT_FAMILY}; font-size: {size}px; '
-        f'font-weight: {weight}; padding: 0 14px; }}'
-        f'QPushButton:hover {{ {hover} }} QPushButton:pressed {{ {pressed} }}'
-        'QPushButton:disabled { background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.35); }')
-
-
-def _button(text, kind, height, icon_name=None, icon_color=WHITE, radius=12, size=15, weight=700, parent=None):
-    button = QPushButton(text, parent)
+def _button(text, kind='secondary', height=36, icon_name=None):
+    button = QPushButton(text)
+    button.setProperty('wulanButton', True)
+    button.setProperty('kind', kind)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
-    button.setFixedHeight(height)
-    style_button(button, kind, radius, size, weight)
+    button.setMinimumHeight(height)
     if icon_name:
-        button.setIcon(kit_icon(icon_name, icon_color))
-        button.setIconSize(QSize(15, 15))
+        _set_icon(button, icon_name, kind)
     return button
 
 
-def _icon_button(icon_name, tooltip, parent=None):
-    button = _button('', 'icon', 30, icon_name, QColor(255, 255, 255, 204), radius=8, parent=parent)
-    button.setFixedWidth(30)
-    button.setStyleSheet(button.styleSheet().replace('padding: 0 14px;', 'padding: 0;'))
+def _set_icon(button, icon_name, kind='secondary'):
+    button.setIcon(kit_icon(icon_name, theme.color('on_accent' if kind == 'accent' else 'text')))
+    button.setIconSize(QSize(16, 16))
+
+
+def _icon_button(icon_name, tooltip):
+    button = _button('', 'icon', 32, icon_name)
+    button.setFixedWidth(32)
     button.setToolTip(tooltip)
+    button.setAccessibleName(tooltip)
     return button
+
+
+def _panel(appearance):
+    frame = QFrame()
+    frame.setProperty('wulanPanel', appearance)
+    return frame
 
 
 class Dot(QWidget):
-    def __init__(self, size=8, parent=None):
-        super().__init__(parent)
+    def __init__(self, size=8):
+        super().__init__()
         self.setFixedSize(size, size)
-        self._color = TONE_COLORS['idle']
+        self._tone = 'idle'
+        theme.changed.connect(self.update)
 
     def set_tone(self, tone):
-        color = TONE_COLORS.get(tone, TONE_COLORS['idle'])
-        if color != self._color:
-            self._color = color
+        if tone != self._tone:
+            self._tone = tone
             self.update()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._color)
+        painter.setBrush(theme.color('text_tertiary' if self._tone == 'idle' else self._tone))
         painter.drawEllipse(self.rect())
 
 
@@ -316,7 +271,7 @@ class Avatar(QWidget):
             x, y, w, h = cover_source_rect(self._pixmap.width(), self._pixmap.height(), rect.width(), rect.height())
             painter.drawPixmap(rect, self._pixmap, QRectF(x, y, w, h))
         else:
-            painter.setPen(QColor(WHITE))
+            painter.setPen(theme.color('text'))
             font = painter.font()
             font.setPixelSize(int(self.height() * 0.36))
             font.setBold(True)
@@ -328,72 +283,120 @@ class Avatar(QWidget):
         painter.drawEllipse(rect)
 
 
-class GlassFrame(QFrame):
-    """毛玻璃面板: 画主页模糊底里自己那一块, 再盖半透明深色和一圈细边。"""
+class TeamBackdrop(QFrame):
+    """Only this banner is allowed to paint the user's background image."""
 
-    def __init__(self, home, radius=16, alpha=GLASS_ALPHA, parent=None):
-        super().__init__(parent)
-        self._home = home
-        self._radius = radius
-        self._alpha = alpha
+    CORNER = 18
+
+    def __init__(self):
+        super().__init__()
+        self.image = QImage()
+        self.scrim_regions = ()
+        theme.changed.connect(self.update)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        rect = QRectF(self.rect())
+        outline = QPainterPath()
+        outline.addRoundedRect(rect, self.CORNER, self.CORNER)
+        painter.setClipPath(outline)
+        paper = theme.color('surface_alt')
+        if self.image.isNull():
+            painter.fillRect(rect, paper)
+            return
+        crop = cover_source_rect(self.image.width(), self.image.height(), rect.width(), rect.height())
+        painter.drawImage(rect, self.image, QRectF(*crop))
+        max_opacity = 0.74 if theme.is_dark() else 0.44
+        for region in self.scrim_regions:
+            copy = QRectF(region.mapTo(self, QPoint(0, 0)), region.size())
+            painter.save()
+            painter.translate(copy.center())
+            painter.scale(copy.width() * 0.69 + 48, copy.height() * 0.64 + 36)
+            wash = QRadialGradient(QPointF(0, 0), 1)
+            for position, opacity in ((0, 1), (0.48, 0.92), (0.75, 0.5), (1, 0)):
+                paper.setAlphaF(max_opacity * opacity)
+                wash.setColorAt(position, paper)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(wash)
+            painter.drawEllipse(QRectF(-1, -1, 2, 2))
+            painter.restore()
+
+
+class TaskCard(QFrame):
+    """Two complementary sloped edges, with enough inset for the controls."""
+
+    SLOPE = 28
+    CORNER = 16
+
+    def __init__(self, quick=False):
+        super().__init__()
+        self.quick = quick
+        theme.changed.connect(self.update)
+
+    def _outline(self):
+        left, top, right, bottom = 0.5, 0.5, self.width() - 0.5, self.height() - 0.5
+        points = (QPointF(left + (self.SLOPE if self.quick else 0), top), QPointF(right, top),
+                  QPointF(right - (0 if self.quick else self.SLOPE), bottom), QPointF(left, bottom))
+
+        def inset(origin, target):
+            edge = target - origin
+            return origin + edge * (self.CORNER / (abs(edge.x()) + abs(edge.y())))
+
+        path = QPainterPath(inset(points[-1], points[0]))
+        for index, corner in enumerate(points):
+            previous, following = points[index - 1], points[(index + 1) % len(points)]
+            path.lineTo(inset(corner, previous))
+            path.quadTo(corner, inset(corner, following))
+        path.closeSubpath()
+        return path
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self._radius, self._radius)
-        painter.setClipPath(path)
-        blurred = self._home.blurred_backdrop()
-        if blurred is not None:
-            origin = self.mapTo(self._home, QPoint(0, 0))
-            dpr = blurred.devicePixelRatio()
-            source = QRectF(origin.x() * dpr, origin.y() * dpr, self.width() * dpr, self.height() * dpr)
-            painter.drawPixmap(QRectF(self.rect()), blurred, source)
-        painter.fillPath(path, QColor(12, 14, 20, int(255 * self._alpha)))
-        painter.setClipping(False)
-        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
-
-
-def _icon_tile(icon_name, parent=None):
-    tile = QLabel(parent)
-    tile.setFixedSize(36, 36)
-    tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    tile.setStyleSheet('background: rgba(255, 255, 255, 0.10); border-radius: 10px;')
-    tile.setPixmap(kit_icon(icon_name, WHITE).pixmap(QSize(18, 18)))
-    return tile
-
-
-def _chip(text, parent=None):
-    chip = _label(text, 12, 400, WHITE, parent)
-    chip.setStyleSheet(chip.styleSheet() + ' background: rgba(255, 255, 255, 0.10); border-radius: 11px; padding: 0 9px;')
-    chip.setFixedHeight(22)
-    chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-    return chip
+        hue = theme.accent().hslHueF()
+        dark = theme.is_dark()
+        lightness = (0.25 if self.quick else 0.22) if dark else (0.91 if self.quick else 0.95)
+        wash = QLinearGradient(0, 0, self.width(), self.height())
+        wash.setColorAt(0, QColor.fromHslF(hue, 0.31, lightness + 0.018))
+        wash.setColorAt(1, QColor.fromHslF(hue, 0.28, lightness - 0.018))
+        painter.setPen(QPen(theme.color('border_strong'), 1))
+        painter.setBrush(wash)
+        painter.drawPath(self._outline())
 
 
 class _CardHeader(QWidget):
-    def __init__(self, title, icon_name, settings_tip, parent=None):
-        super().__init__(parent)
+    def __init__(self, title, icon_name, settings_tip):
+        super().__init__()
+        self.icon_name = icon_name
+        self.tile = QLabel()
+        self.tile.setProperty('wulanIcon', True)
+        self.tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tile.setFixedSize(40, 40)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-        row.addWidget(_icon_tile(icon_name))
+        row.setSpacing(12)
+        row.addWidget(self.tile)
         text = QVBoxLayout()
         text.setSpacing(2)
-        text.addWidget(_label(title, 16, 700))
+        self.title = _label(title, 'subtitle')
+        text.addWidget(self.title)
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.dot = Dot(6)
-        self.status = _label('', 12, 400, TEXT_SECONDARY)
+        self.status = _label('', 'secondary')
         status_row.addWidget(self.dot)
         status_row.addWidget(self.status, 1)
         text.addLayout(status_row)
         row.addLayout(text, 1)
         self.settings_button = _icon_button('gear', settings_tip)
-        row.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.settings_button)
+        theme.changed.connect(self.recolor)
+        self.recolor()
+
+    def recolor(self):
+        self.tile.setPixmap(kit_icon(self.icon_name, theme.color('text')).pixmap(20, 20))
+        _set_icon(self.settings_button, 'gear')
 
     def set_status(self, text, tone):
         self.status.setText(text)
@@ -422,11 +425,11 @@ class SwitchKnob(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         radius = self.HEIGHT / 2
-        painter.setBrush(QColor(ACCENT) if self._on else QColor(255, 255, 255, 46))
+        painter.setBrush(theme.accent() if self._on else theme.color('switch_off'))
         painter.drawRoundedRect(QRectF(0, 0, self.WIDTH, self.HEIGHT), radius, radius)
         knob = self.HEIGHT - 6
         x = self.WIDTH - 3 - knob if self._on else 3
-        painter.setBrush(QColor(ON_ACCENT) if self._on else QColor(255, 255, 255, 210))
+        painter.setBrush(QColor('white'))
         painter.drawEllipse(QRectF(x, 3, knob, knob))
 
 
@@ -437,13 +440,11 @@ class ToggleRow(QPushButton):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(height)
-        base, hover, pressed = BUTTON_STYLES['glass']
-        self.setStyleSheet(f'QPushButton {{ {base} border-radius: 12px; }}'
-                           f'QPushButton:hover {{ {hover} }} QPushButton:pressed {{ {pressed} }}')
+        self.setProperty('wulanButton', True)
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 0, 14, 0)
         row.setSpacing(10)
-        self.text = _label('', 15, 700)
+        self.text = _label('', 'strong')
         self.knob = SwitchKnob()
         self.text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.text)
@@ -461,9 +462,7 @@ class ToggleRow(QPushButton):
         self._on = on
         self.knob.set_on(on)
         self.text.setText('已开启' if on else '已关闭')
-        color = WHITE if on else TEXT_SECONDARY
-        self.text.setStyleSheet(f'color: {color}; background: transparent; font-family: {FONT_FAMILY}; '
-                                'font-size: 15px; font-weight: 700;')
+        self.setAccessibleName('自动战斗：' + self.text.text())
 
 
 # --- 主页 -----------------------------------------------------------------------------
@@ -473,31 +472,23 @@ class HomeTab(QWidget):
     add_after_default_tabs = False
     nav_section = 'run'
     startup_page = True
-    # 主页自己有连接状态 (左上) 和总开关 (右上), 主窗口在这页把顶上那条运行栏收起来
+    # 主页保留唯一的启动入口。
     show_run_bar = False
     icon = 'home'
+    wallpaper_changed = Signal(QImage)
 
     def __init__(self):
         super().__init__()
         self.setObjectName('coco_home')
         self.name = '首页'
         self.executor = None
-        self.config = Config(CONFIG_NAME, {BG_KEY: ''})
-        self._image = None  # 原图 (QImage)
-        self._scene = None  # 背景图 + 渐变, 按当前尺寸合成好的 (QPixmap)
-        self._blurred = None
-        self._built_for = None
-        self._stacked = None
-        # 点了开关但任务还没真的开/关 (开是在后台线程里开的): (想要的状态, 截止时间), 期间按想要的画
+        self.config = Config(CONFIG_NAME, {BG_KEY: '', QUICK_TASK_KEY: DEFAULT_QUICK_TASK})
         self._combat_wanted = None
         self._last_run_team = None
         self._last_run_read = 0.0
-        self._team_code = (None, '')  # (队伍, 「队伍代码：自定义/内置」), 换队伍才重新比对代码文件
+        self._endgame_results = {}
+        self._endgame_results_stamp = None
 
-        self._rebuild_timer = QTimer(self)
-        self._rebuild_timer.setSingleShot(True)
-        self._rebuild_timer.setInterval(60)
-        self._rebuild_timer.timeout.connect(self._rebuild_backdrop)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(REFRESH_MS)
         self._refresh_timer.timeout.connect(self.refresh)
@@ -514,329 +505,245 @@ class HomeTab(QWidget):
     # --- 搭界面 ---------------------------------------------------------------------
 
     def _build(self):
+        # Primary: start recognition. Secondary: the fixed combat toggle and selected task.
+        # Keep selection and status near their action; imagery stays in the team banner.
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 20)
-        root.setSpacing(0)
-
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        self.status_chip = GlassFrame(self, radius=15)
-        self.status_chip.setFixedHeight(30)
-        chip_row = QHBoxLayout(self.status_chip)
-        chip_row.setContentsMargins(12, 0, 14, 0)
-        chip_row.setSpacing(8)
-        self.connection_dot = Dot(7)
-        self.connection_label = _label('', 12, 600)
-        self.connection_detail = _label('', 12, 400, 'rgba(255, 255, 255, 0.55)')
-        self.connection_chevron = QLabel()
-        self.connection_chevron.setFixedSize(12, 12)
-        self.connection_chevron.setPixmap(kit_icon('chevron-down', QColor(255, 255, 255, 140), 2).pixmap(12, 12))
-        chip_row.addWidget(self.connection_dot)
-        chip_row.addWidget(self.connection_label)
-        chip_row.addWidget(self.connection_detail)
-        chip_row.addWidget(self.connection_chevron)
-        # 点一下打开连接设置 (选游戏窗口、截图方式、输入方式), 原来顶上运行栏左边那个
-        self.status_chip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.status_chip.setToolTip('游戏窗口、截图和输入方式')
-        self.status_chip.installEventFilter(self)
-        top.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addStretch(1)
-
-        self.live_strip = GlassFrame(self, radius=17, alpha=0.72)
-        self.live_strip.setFixedHeight(34)
-        strip_row = QHBoxLayout(self.live_strip)
-        strip_row.setContentsMargins(14, 0, 5, 0)
-        strip_row.setSpacing(10)
-        self.live_dot = Dot(8)
-        self.live_dot.set_tone('accent')
-        self.live_title = _label('', 13, 700)
-        self.live_detail = _label('', 13, 400, TEXT_SECONDARY)
-        self.live_button = _button('详细', 'glass', 24, 'chevron-right', radius=12, size=12, weight=600)
-        self.live_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.live_button.setToolTip('去详细面板看这一局')
-        self.live_button.clicked.connect(lambda: self._open_page('DashboardTab'))
-        for widget in (self.live_dot, self.live_title, self.live_detail, self.live_button):
-            strip_row.addWidget(widget)
-        self.live_strip.hide()
-        top.addWidget(self.live_strip, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addStretch(1)
-
-        self.background_button = _button('', 'dark', 34, 'image', radius=17)
-        self.background_button.setFixedWidth(34)
-        self.background_button.setStyleSheet(
-            self.background_button.styleSheet().replace('padding: 0 14px;', 'padding: 0;'))
-        self.background_button.setToolTip('换背景')
-        self.background_button.clicked.connect(self._open_background_menu)
-        top.addWidget(self.background_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 整个识别的总开关, 跟运行栏那个按钮、F9 是同一个动作; 自动战斗自己的开关在卡片里
-        self.run_button = _button('启动', 'accent', 34, 'play', ON_ACCENT, radius=17, size=14)
-        self.run_button.setMinimumWidth(112)
-        self.run_button.setToolTip('启动识别: 开着的功能 (自动战斗等) 开始工作, 游戏没开会先启动游戏')
-        self.run_button.clicked.connect(self._on_run_action)
-        top.addWidget(self.run_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        root.addLayout(top)
-        root.addStretch(1)
-
-        self.bottom = QWidget(self)
-        self.bottom_grid = QGridLayout(self.bottom)
-        self.bottom_grid.setContentsMargins(24, 0, 0, 0)
-        self.bottom_grid.setHorizontalSpacing(24)
-        self.bottom_grid.setVerticalSpacing(20)
+        root.setContentsMargins(24, 0, 24, 24)
+        root.setSpacing(16)
         self.team_block = self._build_team_block()
-        self.cards = QWidget(self.bottom)
-        cards_row = QHBoxLayout(self.cards)
-        cards_row.setContentsMargins(0, 0, 0, 0)
-        cards_row.setSpacing(14)
+        root.addWidget(self.team_block, 1)
+
+        cards = QHBoxLayout()
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setSpacing(0)
         self.combat_card = self._build_combat_card()
-        self.farm_card = self._build_farm_card()
-        cards_row.addWidget(self.combat_card)
-        cards_row.addWidget(self.farm_card)
-        root.addWidget(self.bottom)
-        self._apply_layout(stacked=False)
-        # 卡片那排挪了位置 (队伍名变长、窗口变高), 渐变起点跟着变, 背景要重新合成
-        self.bottom.installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        # 状态胶囊在底部区域之前建好, 那时候还没有 self.bottom
-        if watched is getattr(self, 'bottom', None) and event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
-            self._schedule_rebuild()
-        elif watched is self.status_chip and event.type() == QEvent.Type.MouseButtonRelease                 and event.button() == Qt.MouseButton.LeftButton:
-            self._open_connection()
-            return True
-        return super().eventFilter(watched, event)
-
-    @property
-    def connection_anchor(self):
-        """主窗口在这页打开连接设置时挂在这个胶囊下面。"""
-        return self.status_chip
-
-    def _open_connection(self):
-        window = getattr(og, 'main_window', None)
-        opener = getattr(window, 'open_connection_popover', None)
-        if opener is not None:
-            opener(self.status_chip)
+        self.quick_card = self._build_quick_card()
+        cards.addWidget(self.combat_card, 1)
+        cards.addWidget(self.quick_card, 1)
+        root.addLayout(cards)
+        theme.changed.connect(self._recolor)
+        self._recolor()
 
     def _build_team_block(self):
-        block = QWidget(self.bottom)
-        block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        column = QVBoxLayout(block)
-        column.setContentsMargins(0, 0, 0, 4)
+        block = TeamBackdrop()
+        block.setMinimumHeight(332)
+        layout = QHBoxLayout(block)
+        layout.setContentsMargins(32, 24, 24, 24)
+        layout.setSpacing(12)
+        copy = QWidget(block)
+        copy.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        layout.addWidget(copy)
+        layout.addStretch(1)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.live_strip = _panel('toolbar')
+        strip = QHBoxLayout(self.live_strip)
+        strip.setContentsMargins(12, 2, 4, 2)
+        self.live_dot = Dot(7)
+        self.live_dot.set_tone('accent')
+        self.live_title = _label('', 'strong')
+        self.live_detail = _label('', 'secondary')
+        self.live_button = _button('详情', 'icon', 28)
+        self.live_button.setMinimumWidth(48)
+        self.live_button.clicked.connect(lambda: self._open_page('DashboardTab'))
+        for widget in (self.live_dot, self.live_title, self.live_detail, self.live_button):
+            strip.addWidget(widget)
+        self.live_strip.hide()
+        self.background_button = _button('', height=32, icon_name='image')
+        self.background_button.setFixedWidth(34)
+        self.background_button.setAccessibleName('更换队伍背景')
+        self.background_button.setToolTip('更换队伍背景')
+        self.background_button.clicked.connect(self._open_background_menu)
+        top.addWidget(self.background_button)
+        self.run_button = _button('启动', 'accent', 40, 'play')
+        self.run_button.setObjectName('wulanHeroLaunch')
+        self.run_button.setMinimumWidth(120)
+        self.run_button.setToolTip('启动或暂停 MaaWuwa')
+        self.run_button.clicked.connect(self._on_run_action)
+        top.addWidget(self.run_button)
+        controls = QVBoxLayout()
+        controls.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        controls.addLayout(top)
+        controls.addWidget(self.live_strip, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(controls)
+
+        column = QVBoxLayout(copy)
+        column.setContentsMargins(0, 24, 0, 0)
         column.setSpacing(0)
-        caption = _label('当前队伍', 13, 400, 'rgba(255, 255, 255, 0.65)')
-        self.team_name = _label('', 30, 800)
-        self.team_name.setMinimumWidth(0)
-        _shadow(self.team_name)
-        column.addWidget(caption)
-        column.addSpacing(4)
-        column.addWidget(self.team_name)
-        column.addSpacing(14)
+        brand_box = QWidget(copy)
+        brand_stack = QVBoxLayout(brand_box)
+        brand_stack.setContentsMargins(0, 0, 0, 0)
+        brand_stack.setSpacing(4)
+        brand = _label('MaaWuwa')
+        brand.setProperty('wulanRole', 'brand')
+        brand_stack.addWidget(brand)
+        tagline = _label('飞行雪绒，陪你畅游鸣潮', 'secondary')
+        tagline.setProperty('wulanRole', 'tagline')
+        brand_stack.addWidget(tagline)
+        underline = QFrame()
+        underline.setObjectName('wulanBrandUnderline')
+        underline.setFixedSize(36, 4)
+        brand_stack.addSpacing(6)
+        brand_stack.addWidget(underline)
+        column.addWidget(brand_box, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addStretch(1)
+        column.addSpacing(24)
+        team_box = QWidget(copy)
+        team_stack = QVBoxLayout(team_box)
+        team_stack.setContentsMargins(0, 0, 0, 0)
+        team_stack.setSpacing(7)
+        team_heading = QHBoxLayout()
+        team_heading.setSpacing(8)
+        team_marker = QFrame()
+        team_marker.setObjectName('wulanTeamMarker')
+        team_marker.setFixedSize(4, 14)
+        team_heading.addWidget(team_marker, 0, Qt.AlignmentFlag.AlignVCenter)
+        team_heading.addWidget(_label('当前队伍', 'secondary'), 1)
+        team_stack.addLayout(team_heading)
+        self.team_name = _label('')
+        self.team_name.setProperty('wulanRole', 'team')
+        team_stack.addWidget(self.team_name)
         avatars = QHBoxLayout()
-        avatars.setSpacing(12)
-        self.avatars = [Avatar(58) for _ in range(3)]
+        avatars.setSpacing(10)
+        self.avatars = [Avatar(64) for _ in range(3)]
         for avatar in self.avatars:
             avatars.addWidget(avatar)
-        self.team_code_button = _button('队伍代码', 'dashed', 34, radius=17, size=13, weight=500)
-        self.team_code_button.setToolTip('去角色代码页改这个队伍的代码')
-        self.team_code_button.clicked.connect(lambda: self._open_page('CharacterCodeTab'))
-        avatars.addSpacing(4)
-        avatars.addWidget(self.team_code_button)
-        avatars.addStretch(1)
-        column.addLayout(avatars)
-        column.addSpacing(12)
-        self.team_detail = _label('', 13, 400, 'rgba(255, 255, 255, 0.58)')
-        column.addWidget(self.team_detail)
+        avatars.addStretch()
+        team_stack.addLayout(avatars)
+        column.addWidget(team_box, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addStretch(1)
+        block.scrim_regions = (brand_box, team_box)
         return block
 
+    def _recolor(self):
+        _set_icon(self.background_button, 'image')
+        _set_icon(self.quick_picker, 'chevron-down')
+        _set_icon(self.target_button, 'chevron-down')
+        _set_icon(self.farm_button, 'stop' if self.farm_button.text() == '停止' else 'play')
+        _set_icon(self.quick_action, 'stop' if self.quick_action.text() == '停止' else 'play')
+        self._refresh_run()
+
     def _build_combat_card(self):
-        card = GlassFrame(self)
-        card.setFixedWidth(CARD_WIDTH)
+        card = TaskCard()
+        card.setMinimumHeight(256)
         column = QVBoxLayout(card)
-        column.setContentsMargins(18, 18, 18, 18)
+        column.setContentsMargins(22, 20, TaskCard.SLOPE + 16, 20)
         column.setSpacing(12)
-        self.combat_header = _CardHeader('自动战斗', 'bolt', '自动战斗的全部设置')
+        self.combat_header = _CardHeader('自动战斗', 'bolt', '自动战斗设置')
         self.combat_header.settings_button.clicked.connect(lambda: self._show_task(self._auto_task()))
         column.addWidget(self.combat_header)
-        self.combat_hint = _label('', 13, 400, 'rgba(255, 255, 255, 0.75)')
+        self.combat_hint = _label('', 'secondary')
         self.combat_hint.setWordWrap(True)
-        self.combat_hint.setMinimumHeight(38)
-        self.combat_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         column.addWidget(self.combat_hint)
         self.chip_row = QHBoxLayout()
-        self.chip_row.setSpacing(6)
-        self.chips = [_chip('') for _ in range(3)]
+        self.chip_row.setSpacing(8)
+        self.chips = [_label('', 'chip') for _ in range(3)]
         for chip in self.chips:
             self.chip_row.addWidget(chip)
         self.chip_row.addStretch(1)
         column.addLayout(self.chip_row)
         column.addStretch(1)
-        # 只开关自动战斗这个任务; 整个识别启不启动看右上角的总开关
-        self.combat_toggle = ToggleRow(46)
-        self.combat_toggle.setToolTip('只开关自动战斗; 整个识别用右上角的「启动」')
+        self.combat_toggle = ToggleRow(40)
         self.combat_toggle.clicked.connect(self._on_combat_toggle)
         column.addWidget(self.combat_toggle)
         return card
 
-    def _build_farm_card(self):
-        card = GlassFrame(self)
-        card.setFixedWidth(CARD_WIDTH)
+    def _build_quick_card(self):
+        card = TaskCard(quick=True)
         column = QVBoxLayout(card)
-        column.setContentsMargins(18, 18, 18, 18)
-        column.setSpacing(12)
-        self.farm_header = _CardHeader('刷4C声骸', 'layers', '刷4C的全部设置')
+        column.setContentsMargins(TaskCard.SLOPE + 16, 12, 22, 16)
+        column.setSpacing(8)
+        picker = QHBoxLayout()
+        picker.addWidget(_label('快捷任务', 'section'))
+        picker.addStretch(1)
+        self.quick_picker = _button('更换', height=28, icon_name='chevron-down')
+        self.quick_picker.setAccessibleName('更换快捷任务')
+        self.quick_picker.clicked.connect(self._choose_quick_task)
+        picker.addWidget(self.quick_picker)
+        column.addLayout(picker)
+        self.quick_pages = QStackedWidget()
+        self.farm_card = self._build_farm_card()
+        self.quick_generic = self._build_generic_card()
+        self.quick_pages.addWidget(self.farm_card)
+        self.quick_pages.addWidget(self.quick_generic)
+        column.addWidget(self.quick_pages)
+        return card
+
+    def _build_farm_card(self):
+        panel = QWidget()
+        column = QVBoxLayout(panel)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        self.farm_header = _CardHeader('刷 4C 声骸', 'layers', '刷 4C 声骸设置')
         self.farm_header.settings_button.clicked.connect(lambda: self._show_task(self._farm_task()))
         column.addWidget(self.farm_header)
 
-        self.target_button = QPushButton()
-        self.target_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.target_button.setFixedHeight(52)
-        self.target_button.setToolTip('换 Boss 或传送方式')
-        self.target_button.setStyleSheet(
-            'QPushButton { background: rgba(255, 255, 255, 0.08); border: 0; border-radius: 10px; }'
-            'QPushButton:hover { background: rgba(255, 255, 255, 0.14); }')
-        target_row = QHBoxLayout(self.target_button)
-        target_row.setContentsMargins(12, 6, 10, 6)
-        target_text = QVBoxLayout()
-        target_text.setSpacing(1)
-        self.target_title = _label('', 14, 700)
-        self.target_sub = _label('', 11, 400, 'rgba(255, 255, 255, 0.55)')
-        target_text.addWidget(self.target_title)
-        target_text.addWidget(self.target_sub)
-        target_row.addLayout(target_text, 1)
-        chevron = QLabel()
-        chevron.setPixmap(kit_icon('chevron-down', WHITE).pixmap(QSize(14, 14)))
-        chevron.setStyleSheet('background: transparent;')
-        target_row.addWidget(chevron)
-        for widget in (self.target_title, self.target_sub, chevron):
-            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.target_button = _button('', height=44)
+        self.target_button.setAccessibleName('选择首领与传送方式')
         self.target_button.clicked.connect(self._open_boss_menu)
         column.addWidget(self.target_button)
-
         stats = QHBoxLayout()
-        stats.setSpacing(22)
+        stats.setSpacing(16)
         self.echo_value, self.echo_caption = self._stat(stats)
         self.rate_value, self.rate_caption = self._stat(stats)
-        stats.addStretch(1)
         column.addLayout(stats)
-        column.addStretch(1)
-        self.farm_button = _button('开始刷', 'glass', 46, 'play')
-        self.farm_button.clicked.connect(self._on_farm_action)
+        self.farm_button = _button('开始刷', icon_name='play')
+        self.farm_button.clicked.connect(lambda: self._on_quick_action(self._farm_task()))
         column.addWidget(self.farm_button)
-        return card
+        return panel
+
+    def _build_generic_card(self):
+        panel = QWidget()
+        column = QVBoxLayout(panel)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        self.quick_header = _CardHeader('', 'layers', '当前快捷任务设置')
+        self.quick_header.settings_button.clicked.connect(self._show_quick_settings)
+        column.addWidget(self.quick_header)
+        self.quick_description = _label('', 'secondary')
+        self.quick_description.setWordWrap(True)
+        column.addWidget(self.quick_description)
+        column.addStretch()
+        self.quick_action = _button('开始', icon_name='play')
+        self.quick_action.clicked.connect(lambda: self._on_quick_action(self._selected_quick_task()))
+        column.addWidget(self.quick_action)
+        return panel
 
     @staticmethod
     def _stat(row):
         column = QVBoxLayout()
-        column.setSpacing(0)
-        value = _label('—', 22, 700)
-        caption = _label('', 11, 400, 'rgba(255, 255, 255, 0.55)')
+        column.setSpacing(2)
+        value = _label('—')
+        value.setProperty('wulanRole', 'stat')
+        caption = _label('', 'secondary')
         column.addWidget(value)
         column.addWidget(caption)
-        row.addLayout(column)
+        row.addLayout(column, 1)
         return value, caption
 
-    def _apply_layout(self, stacked):
-        if stacked == self._stacked:
-            return
-        self._stacked = stacked
-        grid = self.bottom_grid
-        grid.removeWidget(self.team_block)
-        grid.removeWidget(self.cards)
-        if stacked:
-            grid.addWidget(self.team_block, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
-            grid.addWidget(self.cards, 1, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-            grid.setColumnStretch(0, 1)
-            grid.setColumnStretch(1, 0)
-        else:
-            grid.addWidget(self.team_block, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
-            grid.addWidget(self.cards, 0, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-            grid.setColumnStretch(0, 1)
-            grid.setColumnStretch(1, 0)
-
-    # --- 背景 -----------------------------------------------------------------------
-
     def _background_path(self):
-        value = self.config.get(BG_KEY) or ''
+        value = self.config.get(BG_KEY)
         return Path(value) if value else None
 
     def _load_background(self):
-        path = self._background_path()
-        image = None
-        if path is not None:
-            loaded = QImage(str(path)) if path.exists() else QImage()
-            if loaded.isNull():
-                logger.warning(f'主页: 背景图读不出来 {path}, 先用纯色')
-            else:
-                if max(loaded.width(), loaded.height()) > BG_MAX_SIDE:
-                    loaded = loaded.scaled(BG_MAX_SIDE, BG_MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
-                                           Qt.TransformationMode.SmoothTransformation)
-                image = loaded.convertToFormat(QImage.Format.Format_RGB32)
-        self._image = image
-        self._built_for = None
-        self._schedule_rebuild()
-
-    def _schedule_rebuild(self):
-        self._rebuild_timer.start()
-
-    def _fade_top(self):
-        return fade_top(self.height(), self.bottom.geometry().top())
-
-    def _rebuild_backdrop(self):
-        if self.width() <= 0 or self.height() <= 0:
-            return
-        dpr = self.devicePixelRatioF()
-        size = QSize(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
-        top = self._fade_top()
-        key = (size.width(), size.height(), top, id(self._image))
-        if key == self._built_for:
-            return
-        scene = QImage(size, QImage.Format.Format_RGB32)
-        scene.setDevicePixelRatio(dpr)
-        painter = QPainter(scene)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        target = QRectF(0, 0, self.width(), self.height())
-        if self._image is not None:
-            x, y, w, h = cover_source_rect(self._image.width(), self._image.height(), size.width(), size.height())
-            painter.drawImage(target, self._image, QRectF(x, y, w, h))
-        else:
-            painter.fillRect(target, FALLBACK_BG)
-            painter.setPen(QColor(255, 255, 255, 80))
-            font = painter.font()
-            font.setPixelSize(14)
-            painter.setFont(font)
-            hint_area = QRectF(0, 0, self.width(), max(80, top))
-            painter.drawText(hint_area, Qt.AlignmentFlag.AlignCenter, '右上角「换背景」可以放一张自己喜欢的图')
-        gradient = QLinearGradient(0, top, 0, self.height())
-        for position, alpha in FADE_STOPS:
-            gradient.setColorAt(position, QColor(*BASE, int(255 * alpha)))
-        painter.fillRect(QRectF(0, top, self.width(), self.height() - top), gradient)
-        painter.end()
-
-        small = scene.scaled(max(1, size.width() // BLUR_DOWNSCALE), max(1, size.height() // BLUR_DOWNSCALE),
-                             Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        middle = small.scaled(max(1, size.width() // 4), max(1, size.height() // 4),
-                              Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        blurred = middle.scaled(size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self._scene = QPixmap.fromImage(scene)
-        self._scene.setDevicePixelRatio(dpr)
-        self._blurred = QPixmap.fromImage(blurred)
-        self._blurred.setDevicePixelRatio(dpr)
-        self._built_for = key
-        self.update()
-
-    def blurred_backdrop(self):
-        return self._blurred
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        if self._scene is not None:
-            painter.drawPixmap(QRectF(self.rect()), self._scene, QRectF(self._scene.rect()))
-        else:
-            painter.fillRect(self.rect(), FALLBACK_BG)
+        path = self._background_path() or DEFAULT_BACKGROUND
+        image = QImage(str(path))
+        if image.isNull() and path != DEFAULT_BACKGROUND:
+            logger.warning(f'主页: 背景图读不出来 {path}')
+            image = QImage(str(DEFAULT_BACKGROUND))
+        if not image.isNull() and max(image.width(), image.height()) > BG_MAX_SIDE:
+            image = image.scaled(BG_MAX_SIDE, BG_MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        self.team_block.image = image
+        self.team_block.update()
+        self.wallpaper_changed.emit(image)
 
     def _open_background_menu(self):
         menu = QMenu(self)
         menu.addAction('选择图片…', self._choose_background)
-        clear = menu.addAction('恢复纯色', self._clear_background)
+        clear = menu.addAction('恢复默认背景', self._clear_background)
         clear.setEnabled(self._background_path() is not None)
         # 按钮贴着右边, 菜单右边对齐按钮往左展开
         button = self.background_button
@@ -882,16 +789,10 @@ class HomeTab(QWidget):
         super().showEvent(event)
         self._refresh_timer.start()
         self.refresh()
-        self._schedule_rebuild()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._refresh_timer.stop()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._apply_layout(self.width() < STACK_BELOW)
-        self._schedule_rebuild()
 
     def _on_event(self, *_args):
         if self.isVisible():
@@ -941,33 +842,13 @@ class HomeTab(QWidget):
 
     def refresh(self):
         try:
-            self._refresh_connection()
             self._refresh_run()
             self._refresh_team()
             farm_active = self._refresh_farm()
             self._refresh_combat(farm_active)
+            self._refresh_quick()
         except Exception as e:
             logger.error(f'主页刷新出错: {e}')
-
-    def _refresh_connection(self):
-        manager = getattr(og, 'device_manager', None)
-        device = manager.get_preferred_device() if manager is not None else None
-        game = game_display_name(getattr(og, 'config', None) or {})
-        if device is None:
-            self.connection_dot.set_tone('idle')
-            self.connection_label.setText('还没选游戏')
-            self.connection_detail.setText('')
-            return
-        connected = bool(device.get('connected'))
-        self.connection_dot.set_tone('success' if connected else 'idle')
-        self.connection_label.setText(f'{game} {"已连接" if connected else "未连接"}')
-        details = []
-        if connected and device.get('resolution'):
-            details.append(str(device.get('resolution')))
-        interaction = manager.config.get('interaction') if device.get('device') == 'windows' else None
-        if interaction:
-            details.append(INTERACTION_NAMES.get(str(interaction), str(interaction)))
-        self.connection_detail.setText(' · '.join(details))
 
     def _current_team(self):
         executor = self._executor()
@@ -977,20 +858,19 @@ class HomeTab(QWidget):
                 tasks = list(getattr(executor, 'trigger_tasks', [])) + list(getattr(executor, 'onetime_tasks', []))
                 team = team_from_tasks(tasks, char_dict)
                 if team:
-                    return team, '当前识别'
+                    return team
             except Exception as e:
                 logger.debug(f'主页: 读当前队伍失败 {e}')
         now = time.monotonic()
         if now - self._last_run_read > LAST_RUN_CACHE_SECONDS:
             self._last_run_team = team_from_last_run()
             self._last_run_read = now
-        return (self._last_run_team, '上次战斗') if self._last_run_team else (None, '')
+        return self._last_run_team
 
     def _refresh_team(self):
-        team, source = self._current_team()
+        team = self._current_team()
         if not team:
             self.team_name.setText('还没认出队伍')
-            self.team_detail.setText('进一次战斗后这里会显示当前队伍')
             for avatar in self.avatars:
                 avatar.hide()
             return
@@ -999,26 +879,14 @@ class HomeTab(QWidget):
         for avatar, name, label in zip(self.avatars, team, labels):
             avatar.set_char(name, label)
             avatar.show()
-        key = tuple(team)
-        if self._team_code[0] != key:
-            code = ''
-            try:
-                from src.char.CustomCharLoader import team_runs_custom_code
-                code = '队伍代码：自定义' if team_runs_custom_code(team) else '队伍代码：内置'
-            except Exception:
-                pass
-            self._team_code = (key, code)
-        self.team_detail.setText(' · '.join(part for part in (source, self._team_code[1]) if part))
 
     def _refresh_run(self):
         text, icon_name, kind, enabled = run_view(self._run_button(), self._hotkey())
         button = self.run_button
         button.setText(text)
-        button.setIcon(kit_icon(icon_name, ON_ACCENT if kind == 'accent' else WHITE))
+        _set_icon(button, icon_name, kind)
         button.setEnabled(enabled)
-        if button.property('kind') != kind:
-            button.setProperty('kind', kind)
-            style_button(button, kind, radius=17, size=14)
+        set_style_property(button, 'kind', kind)
 
     def _combat_enabled(self, task):
         if self._combat_wanted is not None:
@@ -1045,7 +913,7 @@ class HomeTab(QWidget):
         self.combat_hint.setText(combat_hint(run_button, enabled, f_start, self._hotkey(), farm_active))
         chips = combat_chips(task.config, f_start_key, getattr(task, 'F_DELAY_KEY', 'F 之后等待(秒)'))
         # 一行放不下就从后面往前藏, 不让标签被截掉半个字
-        room = CARD_WIDTH - 36
+        room = max(220, self.combat_card.width() - 48)
         for chip, text in zip(self.chips, chips + [''] * 3):
             chip.setText(text)
             width = chip.sizeHint().width() if text else 0
@@ -1063,7 +931,6 @@ class HomeTab(QWidget):
 
     def _refresh_farm(self):
         task = self._farm_task()
-        self.farm_card.setVisible(task is not None)
         if task is None:
             return False
         from ok.ui.qt.tasks.tasks_page import task_active, task_status
@@ -1072,8 +939,10 @@ class HomeTab(QWidget):
         text, tone = (status[0], 'accent' if status[1] in ('accent', 'success') else status[1]) if status else ('待命', 'idle')
         self.farm_header.set_status(text, tone)
         title, sub = farm_target(task.config, getattr(task, 'TELEPORT_KEYS', {}), self._tr)
-        self.target_title.setText(title)
-        self.target_sub.setText(sub)
+        full_target = ' · '.join(part for part in (title, sub) if part)
+        self.target_button.setToolTip(full_target)
+        self.target_button.setText(self.target_button.fontMetrics().elidedText(
+            full_target, Qt.TextElideMode.ElideRight, max(180, self.target_button.width() - 30)))
         info = getattr(task, 'info', None) or {}
         prefix = '' if active else '上次'
         self.echo_value.setText(format_number(info.get('Echo Count')))
@@ -1082,7 +951,7 @@ class HomeTab(QWidget):
         self.rate_caption.setText('每小时声骸')
         if active:
             self.farm_button.setText('停止')
-            self.farm_button.setIcon(kit_icon('stop', WHITE))
+            _set_icon(self.farm_button, 'stop')
             started = getattr(task, 'start_time', 0) or 0
             elapsed = format_elapsed(time.time() - started) if started and task.enabled else ''
             self.live_title.setText(f'刷4C · 已用 {elapsed}' if elapsed else '刷4C · 准备中')
@@ -1091,7 +960,7 @@ class HomeTab(QWidget):
             self.live_strip.show()
         else:
             self.farm_button.setText('开始刷')
-            self.farm_button.setIcon(kit_icon('play', WHITE))
+            _set_icon(self.farm_button, 'play')
         return active
 
     # --- 操作 -----------------------------------------------------------------------
@@ -1126,8 +995,112 @@ class HomeTab(QWidget):
         self.refresh()
         QTimer.singleShot(300, self.refresh)
 
-    def _on_farm_action(self):
-        task = self._farm_task()
+    def _quick_tasks(self):
+        executor = self._executor()
+        if executor is None:
+            return {}
+        return {type(task).__name__: task for task in executor.onetime_tasks
+                if getattr(task, 'visible', True) or type(task).__name__ in ENDGAME_SHORTCUTS}
+
+    def _selected_quick_task(self):
+        tasks = self._quick_tasks()
+        return tasks.get(self.config.get(QUICK_TASK_KEY)) or tasks.get(DEFAULT_QUICK_TASK)
+
+    def _task_label(self, task):
+        if shortcut := ENDGAME_SHORTCUTS.get(type(task).__name__):
+            return shortcut[1]
+        return re.sub(r'^[^\w]+', '', self._tr(task.name))
+
+    def _show_quick_settings(self):
+        task = self._selected_quick_task()
+        if shortcut := ENDGAME_SHORTCUTS.get(type(task).__name__):
+            self.window().open_endgame(shortcut[0])
+        else:
+            self._show_task(task)
+
+    def _endgame_detail(self, task, mode, active):
+        unit = '队' if mode == MODE_MATRIX else '层'
+        if active:
+            progress = (getattr(task, 'info', None) or {}).get(task.name) or '准备中'
+            done = count_done(mode, getattr(task, 'results', ())) if task.running else 0
+            return f'{progress} · 已完成 {done} {unit}'
+        try:
+            stamp = LAST_RUNS_FILE.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        if stamp != self._endgame_results_stamp:
+            self._endgame_results = load_last_runs()
+            self._endgame_results_stamp = stamp
+        record = self._endgame_results.get(mode)
+        target = self._endgame_target(task, mode)
+        if not record:
+            return target
+        try:
+            date = time.strftime('%m-%d', time.localtime(float(record['time'])))
+            done = int(record['done'])
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            return target
+        action = '只编队' if record.get('rehearsal') else '完成'
+        return f'{target}\n上次 {date} · {action} {done} {unit}'
+
+    @staticmethod
+    def _endgame_target(task, mode):
+        settings = load_settings()
+        if mode == MODE_TOWER:
+            floors = str(task.config.get(task.CONFIG_ONLY) or '').strip()
+            copy = tower_copy(settings)
+            target = floors or (f'复写到第 {copy} 层' if copy else '从第 1 层开始')
+        elif mode == MODE_MATRIX:
+            target = task.config.get(task.CONFIG_SUB) if matrix_stable(settings) else '奇点扩张'
+        else:
+            levels = wastes_level_picks(settings)
+            floors = '、'.join(str(level) for level in levels if level != WASTES_ENDLESS)
+            picks = ([f'{floors} 层'] if floors else []) + (['无尽湍渊'] if WASTES_ENDLESS in levels else [])
+            target = ' · '.join(picks) or '尚未选择挑战层数'
+        return f'{target} · 只编队' if task.config.get(task.CONFIG_REHEARSAL) else target
+
+    def _choose_quick_task(self):
+        menu = QMenu(self)
+        selected = self._selected_quick_task()
+        for key, task in self._quick_tasks().items():
+            label = '刷 4C 声骸' if key == DEFAULT_QUICK_TASK else self._task_label(task)
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(task is selected)
+            action.triggered.connect(lambda _checked=False, key=key: self._set_quick_task(key))
+        menu.exec(self.quick_picker.mapToGlobal(QPoint(0, self.quick_picker.height() + 4)))
+
+    def _set_quick_task(self, key):
+        if key in self._quick_tasks():
+            self.config[QUICK_TASK_KEY] = key
+            self._refresh_quick()
+
+    def _refresh_quick(self):
+        from ok.ui.qt.tasks.tasks_page import task_active, task_status
+
+        self.quick_picker.setEnabled(bool(self._quick_tasks()))
+        task = self._selected_quick_task()
+        if task is not None and type(task).__name__ == DEFAULT_QUICK_TASK:
+            self.quick_pages.setCurrentWidget(self.farm_card)
+            return
+        self.quick_pages.setCurrentWidget(self.quick_generic)
+        self.quick_header.title.setText(self._task_label(task) if task is not None else '暂无快捷任务')
+        self.quick_header.settings_button.setEnabled(task is not None)
+        self.quick_action.setEnabled(task is not None)
+        if task is None:
+            self.quick_header.set_status('', 'idle')
+            self.quick_description.clear()
+            return
+        status = task_status(task, self._executor())
+        self.quick_header.set_status(*(status[:2] if status else ('待命', 'idle')))
+        active = task_active(task)
+        shortcut = ENDGAME_SHORTCUTS.get(type(task).__name__)
+        detail = self._endgame_detail(task, shortcut[0], active) if shortcut else self._tr(task.description)
+        self.quick_description.setText(detail)
+        self.quick_action.setText('停止' if active else '继续' if task.paused and task.enabled else '开始')
+        _set_icon(self.quick_action, 'stop' if active else 'play')
+
+    def _on_quick_action(self, task):
         if task is None:
             return
         from ok.ui.qt.tasks.tasks_page import start_task, stop_task, task_active
@@ -1136,9 +1109,9 @@ class HomeTab(QWidget):
                 stop_task(task)
             else:
                 start_task(task, self)
-        except Exception as e:
-            logger.error(f'主页: 刷4C 按钮出错 {e}')
-            self._toast(str(e), 'danger')
+        except Exception as error:
+            logger.error(f'主页: 快捷任务启动失败 {error}')
+            self._toast(str(error), 'danger')
         QTimer.singleShot(200, self.refresh)
 
     def _open_boss_menu(self):
@@ -1180,6 +1153,9 @@ class HomeTab(QWidget):
 
     def _open_page(self, class_name_):
         window = getattr(og, 'main_window', None)
+        if window is not None and hasattr(window, 'open_page'):
+            window.open_page(class_name_)
+            return
         pages = getattr(window, '_pages', {}) if window is not None else {}
         for page in pages.values():
             if type(page).__name__ == class_name_:

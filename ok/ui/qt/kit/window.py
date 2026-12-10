@@ -4,8 +4,8 @@ On Windows the native frame styles are kept (so snapping, Aero shake,
 minimize/maximize animations and the drop shadow still work) while
 ``WM_NCCALCSIZE`` hands the whole window to the client area and
 ``WM_NCHITTEST`` reports resize borders, the caption and the maximize button
-(for Windows 11 snap layouts). Other platforms use the native frame and hide
-the kit window buttons.
+(for Windows 11 snap layouts). Other platforms can opt in to client decorations
+with a Qt resize grip.
 """
 
 import ctypes
@@ -13,7 +13,7 @@ import sys
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPen, QRegion
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QSizeGrip, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.mica import paint_mica
@@ -132,7 +132,7 @@ class TitleBar(QWidget):
     rest of the bar drags the window.
     """
 
-    def __init__(self, window: QWidget):
+    def __init__(self, window: QWidget, client_frame=False):
         super().__init__(window)
         self.setObjectName("kitTitleBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -168,7 +168,7 @@ class TitleBar(QWidget):
         layout.addStretch(1)
         for button in (self.minimize_button, self.maximize_button, self.close_button):
             layout.addWidget(button)
-            button.setVisible(IS_WINDOWS)
+            button.setVisible(IS_WINDOWS or client_frame)
 
     def set_title(self, title: str) -> None:
         self.title_label.setText(title)
@@ -246,12 +246,12 @@ class ContentLayer(QWidget):
 class KitWindow(QWidget):
     """A top-level window: kit title bar on top, :attr:`body` below."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, client_frame=False):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        if IS_WINDOWS:
+        if IS_WINDOWS or client_frame:
             self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
-        self.title_bar = TitleBar(self)
+        self.title_bar = TitleBar(self, client_frame)
         self.body = QWidget(self)
         self.body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
@@ -262,10 +262,20 @@ class KitWindow(QWidget):
         self._native_ready = False
         self._backdrop = None  # unknown until the native frame is set up
         self._backdrop_on = False
+        self._size_grip = QSizeGrip(self) if client_frame and not IS_WINDOWS else None
+        if self._size_grip is not None:
+            self._size_grip.setFixedSize(self._size_grip.sizeHint())
         theme.install(self.title_bar)
         theme.changed.connect(self._on_kit_theme_changed)
         # Create the native window now; callers read windowHandle() before the first show.
         self.winId()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._size_grip is not None:
+            grip = self._size_grip
+            grip.move(self.width() - grip.width(), self.height() - grip.height())
+            grip.raise_()
 
     def setWindowTitle(self, title: str) -> None:
         super().setWindowTitle(title)

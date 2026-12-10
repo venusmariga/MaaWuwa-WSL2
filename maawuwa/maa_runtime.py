@@ -52,7 +52,8 @@ class MaaTaskRuntime:
         self.controller = None
         self.tasker = None
         self.recognition_tasker = None
-        for entry in ("AutoCombat", "FarmEcho", "Daily", "NightmareNest", "Tacet", "EnhanceEcho"):
+        for entry in ("AutoCombat", "FarmEcho", "Daily", "NightmareNest", "Tacet", "EnhanceEcho",
+                      "Tower", "Matrix", "Wastes"):
             if not self.resource.register_custom_action(entry, RunGameTask(self, entry)):
                 raise RuntimeError(f"注册 Maa 自定义动作失败 {entry}")
 
